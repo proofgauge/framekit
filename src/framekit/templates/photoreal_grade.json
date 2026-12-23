@@ -1,0 +1,57 @@
+{
+  "name": "photoreal_grade",
+  "aspect": "16:9",
+  "width": 1280,
+  "height": 720,
+  "fps": 24,
+  "grade": {
+    "preset": "warm_film",
+    "lut": "assets/warm.cube",
+    "grain": 0.08
+  },
+  "tracks": [
+    {
+      "id": "picture",
+      "type": "video",
+      "clips": [
+        {
+          "id": "plate",
+          "type": "video",
+          "src": "assets/clip.mp4",
+          "in": 0.0,
+          "duration": 2.0,
+          "grade": { "preset": "teal_orange", "vignette": 0.2 }
+        }
+      ]
+    },
+    {
+      "id": "titles",
+      "type": "text",
+      "clips": [
+        {
+          "id": "slate",
+          "type": "lower_third",
+          "text": "Photoreal grade",
+          "subtitle": "LUT + film grain, CPU only",
+          "start": 0.2,
+          "duration": 1.6
+        }
+      ]
+    },
+    {
+      "id": "music",
+      "type": "audio",
+      "clips": [
+        {
+          "id": "bgm",
+          "type": "audio",
+          "src": "assets/bgm.wav",
+          "duration": 2.0,
+          "role": "bgm",
+          "fade_in": 0.15,
+          "fade_out": 0.25
+        }
+      ]
+    }
+  ]
+}

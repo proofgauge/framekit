@@ -1,0 +1,66 @@
+{
+  "name": "example_slideshow",
+  "aspect": "16:9",
+  "width": 1280,
+  "height": 720,
+  "fps": 30,
+  "grade": { "preset": "clean_photo" },
+  "audio": { "two_pass": false },
+  "tracks": [
+    {
+      "id": "picture",
+      "type": "video",
+      "clips": [
+        {
+          "type": "image",
+          "src": "assets/photo_a.png",
+          "duration": 2.0,
+          "camera": {
+            "type": "kenburns",
+            "from": { "x": 0.5, "y": 0.5, "zoom": 1.0 },
+            "to": { "x": 0.55, "y": 0.47, "zoom": 1.12 },
+            "easing": "ease-in-out"
+          },
+          "transition_out": { "type": "xfade", "name": "fade", "duration": 0.4 }
+        },
+        {
+          "type": "image",
+          "src": "assets/photo_b.png",
+          "duration": 2.0,
+          "camera": {
+            "type": "kenburns",
+            "from": { "x": 0.52, "y": 0.5, "zoom": 1.1 },
+            "to": { "x": 0.48, "y": 0.5, "zoom": 1.0 },
+            "easing": "cubic"
+          }
+        }
+      ]
+    },
+    {
+      "id": "titles",
+      "type": "text",
+      "clips": [
+        {
+          "type": "title",
+          "text": "Framekit",
+          "start": 0.2,
+          "duration": 1.6
+        }
+      ]
+    },
+    {
+      "id": "music",
+      "type": "audio",
+      "clips": [
+        {
+          "type": "audio",
+          "src": "assets/bgm.wav",
+          "duration": 3.6,
+          "role": "bgm",
+          "fade_in": 0.2,
+          "fade_out": 0.4
+        }
+      ]
+    }
+  ]
+}

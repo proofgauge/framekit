@@ -1,0 +1,62 @@
+{
+  "name": "quote_short",
+  "aspect": "9:16",
+  "fps": 30,
+  "background": "#111114",
+  "grade": { "preset": "cinematic" },
+  "subtitles": {
+    "src": "assets/captions.srt",
+    "burn_in": true,
+    "offset": 0.0,
+    "style": { "font_size": 48, "margin_v": 160 }
+  },
+  "tracks": [
+    {
+      "id": "picture",
+      "type": "video",
+      "clips": [
+        {
+          "id": "plate",
+          "type": "image",
+          "src": "assets/photo_c.png",
+          "duration": 6.0,
+          "camera": {
+            "type": "zoom",
+            "from": { "x": 0.5, "y": 0.5, "zoom": 1.0 },
+            "to": { "x": 0.5, "y": 0.46, "zoom": 1.18 },
+            "easing": "ease-in-out"
+          }
+        }
+      ]
+    },
+    {
+      "id": "titles",
+      "type": "text",
+      "clips": [
+        {
+          "id": "quote",
+          "type": "title",
+          "text": "Make the cut.\nKeep the light.",
+          "start": 0.6,
+          "duration": 4.6,
+          "style": { "font_size": 64, "align": "center" }
+        }
+      ]
+    },
+    {
+      "id": "music",
+      "type": "audio",
+      "clips": [
+        {
+          "id": "bgm",
+          "type": "audio",
+          "src": "assets/bgm.wav",
+          "duration": 6.0,
+          "role": "bgm",
+          "fade_in": 0.3,
+          "fade_out": 0.6
+        }
+      ]
+    }
+  ]
+}

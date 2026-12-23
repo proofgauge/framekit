@@ -1,0 +1,70 @@
+{
+  "name": "slideshow",
+  "aspect": "16:9",
+  "fps": 30,
+  "background": "#0b0b0d",
+  "grade": { "preset": "clean_photo" },
+  "audio": { "normalize": true, "loudness": -14, "two_pass": true },
+  "tracks": [
+    {
+      "id": "picture",
+      "type": "video",
+      "clips": [
+        {
+          "id": "still-a",
+          "type": "image",
+          "src": "assets/photo_a.png",
+          "duration": 3.0,
+          "camera": {
+            "type": "kenburns",
+            "from": { "x": 0.48, "y": 0.50, "zoom": 1.0 },
+            "to": { "x": 0.54, "y": 0.46, "zoom": 1.14 },
+            "easing": "ease-in-out"
+          },
+          "transition_out": { "type": "xfade", "name": "fade", "duration": 0.5 }
+        },
+        {
+          "id": "still-b",
+          "type": "image",
+          "src": "assets/photo_b.png",
+          "duration": 3.0,
+          "camera": {
+            "type": "kenburns",
+            "from": { "x": 0.52, "y": 0.48, "zoom": 1.12 },
+            "to": { "x": 0.46, "y": 0.52, "zoom": 1.0 },
+            "easing": "cubic"
+          }
+        }
+      ]
+    },
+    {
+      "id": "titles",
+      "type": "text",
+      "clips": [
+        {
+          "id": "open",
+          "type": "title",
+          "text": "Framekit Slideshow",
+          "start": 0.3,
+          "duration": 2.2
+        }
+      ]
+    },
+    {
+      "id": "music",
+      "type": "audio",
+      "clips": [
+        {
+          "id": "bgm",
+          "type": "audio",
+          "src": "assets/bgm.wav",
+          "duration": 5.5,
+          "role": "bgm",
+          "fade_in": 0.4,
+          "fade_out": 0.8,
+          "duck": true
+        }
+      ]
+    }
+  ]
+}

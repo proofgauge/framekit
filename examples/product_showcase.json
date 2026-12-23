@@ -1,0 +1,66 @@
+{
+  "name": "example_product_showcase",
+  "aspect": "1:1",
+  "width": 720,
+  "height": 720,
+  "fps": 30,
+  "background": "#f4f1ea",
+  "grade": { "preset": "clean_photo" },
+  "audio": { "two_pass": false },
+  "tracks": [
+    {
+      "id": "picture",
+      "type": "video",
+      "clips": [
+        {
+          "type": "image",
+          "src": "assets/photo_a.png",
+          "duration": 1.8,
+          "fit": "contain",
+          "transition_out": { "type": "xfade", "name": "fade", "duration": 0.3 }
+        },
+        {
+          "type": "image",
+          "src": "assets/photo_b.png",
+          "duration": 1.8
+        }
+      ]
+    },
+    {
+      "id": "titles",
+      "type": "text",
+      "clips": [
+        {
+          "type": "lower_third",
+          "text": "Proofgauge Kit",
+          "subtitle": "Product showcase",
+          "start": 0.3,
+          "duration": 2.4
+        }
+      ]
+    },
+    {
+      "id": "mix",
+      "type": "audio",
+      "clips": [
+        {
+          "type": "audio",
+          "src": "assets/bgm.wav",
+          "duration": 3.3,
+          "role": "bgm",
+          "duck": true,
+          "volume": 0.65,
+          "fade_in": 0.15,
+          "fade_out": 0.3
+        },
+        {
+          "type": "audio",
+          "src": "assets/voice.wav",
+          "start": 0.4,
+          "duration": 1.8,
+          "role": "voice"
+        }
+      ]
+    }
+  ]
+}

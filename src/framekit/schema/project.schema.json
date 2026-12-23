@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://proofgauge.dev/framekit/project.schema.json",
+  "title": "framekit project",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tracks"],
+  "properties": {
+    "name": { "type": "string", "default": "untitled" },
+    "aspect": { "type": "string", "enum": ["16:9", "9:16", "1:1", "4:5"], "default": "16:9" },
+    "width": { "type": "integer", "minimum": 16, "maximum": 7680 },
+    "height": { "type": "integer", "minimum": 16, "maximum": 7680 },
+    "fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 120, "default": 30 },
+    "background": { "type": "string", "default": "#000000" },
+    "duration": { "type": "number", "exclusiveMinimum": 0 },
+    "font": { "type": "string" },
+    "look": {
+      "type": "string",
+      "enum": [
+        "photoreal",
+        "cinema",
+        "oil-baroque",
+        "church-fresco",
+        "church-byzantine",
+        "church-stained-glass",
+        "renaissance-sanguine",
+        "dessin-charcoal",
+        "ukiyoe",
+        "pointillism",
+        "watercolor",
+        "illustration"
+      ]
+    },
+    "weather": { "$ref": "#/$defs/weather" },
+    "grade": { "$ref": "#/$defs/grade" },
+    "subtitles": { "$ref": "#/$defs/subtitles" },
+    "audio": { "$ref": "#/$defs/audioMix" },
+    "tracks": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/track" }
+    }
+  },
+  "$defs": {
+    "pose": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "x": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+        "zoom": { "type": "number", "minimum": 1, "maximum": 8, "default": 1 }
+      }
+    },
+    "keyframe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["t"],
+      "properties": {
+        "t": { "type": "number", "minimum": 0, "maximum": 1 },
+        "x": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+        "zoom": { "type": "number", "minimum": 1, "maximum": 8, "default": 1 },
+        "easing": { "type": "string", "enum": ["linear", "ease-in-out", "cubic"], "default": "ease-in-out" }
+      }
+    },
+    "camera": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "enum": ["static", "kenburns", "pan", "zoom"], "default": "kenburns" },
+        "from": { "$ref": "#/$defs/pose" },
+        "to": { "$ref": "#/$defs/pose" },
+        "easing": { "type": "string", "enum": ["linear", "ease-in-out", "cubic"], "default": "ease-in-out" },
+        "keyframes": { "type": "array", "items": { "$ref": "#/$defs/keyframe" } }
+      }
+    },
+    "grade": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": {
+          "type": "string",
+          "enum": ["cinematic", "warm_film", "teal_orange", "clean_photo", "monochrome_noir"]
+        },
+        "exposure": { "type": "number", "minimum": -3, "maximum": 3 },
+        "contrast": { "type": "number", "minimum": 0, "maximum": 3 },
+        "saturation": { "type": "number", "minimum": 0, "maximum": 3 },
+        "gamma": { "type": "number", "minimum": 0.1, "maximum": 3 },
+        "brightness": { "type": "number", "minimum": -1, "maximum": 1 },
+        "vignette": { "type": "number", "minimum": 0, "maximum": 1 },
+        "grain": { "type": "number", "minimum": 0, "maximum": 1 },
+        "temperature": { "type": "number", "minimum": 1000, "maximum": 12000 },
+        "lut": { "type": "string" },
+        "sharpen": { "type": "number", "minimum": 0, "maximum": 2 }
+      }
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "enum": ["cut", "xfade"], "default": "xfade" },
+        "name": { "type": "string", "default": "fade" },
+        "duration": { "type": "number", "minimum": 0, "maximum": 5, "default": 0.5 }
+      }
+    },
+    "textStyle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "font": { "type": "string" },
+        "font_size": { "type": "integer", "minimum": 8, "maximum": 400 },
+        "color": { "type": "string", "default": "#FFFFFF" },
+        "outline": { "type": "string", "default": "#000000" },
+        "outline_width": { "type": "number", "minimum": 0, "maximum": 12, "default": 2 },
+        "box": { "type": "boolean", "default": false },
+        "box_color": { "type": "string", "default": "#000000AA" },
+        "align": { "type": "string", "enum": ["left", "center", "right"], "default": "center" },
+        "margin_v": { "type": "integer", "minimum": 0, "maximum": 800, "default": 64 },
+        "fade": { "type": "number", "minimum": 0, "maximum": 2, "default": 0.2 }
+      }
+    },
+    "clip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["video", "image", "color", "title", "lower_third", "audio"] },
+        "src": { "type": "string" },
+        "start": { "type": "number", "minimum": 0 },
+        "duration": { "type": "number", "exclusiveMinimum": 0 },
+        "in": { "type": "number", "minimum": 0, "default": 0 },
+        "fit": { "type": "string", "enum": ["cover", "contain"], "default": "cover" },
+        "camera": { "$ref": "#/$defs/camera" },
+        "grade": { "$ref": "#/$defs/grade" },
+        "transition_out": { "$ref": "#/$defs/transition" },
+        "text": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "style": { "$ref": "#/$defs/textStyle" },
+        "color": { "type": "string", "default": "#101010" },
+        "volume": { "type": "number", "minimum": 0, "maximum": 4, "default": 1 },
+        "fade_in": { "type": "number", "minimum": 0, "default": 0 },
+        "fade_out": { "type": "number", "minimum": 0, "default": 0 },
+        "role": { "type": "string", "enum": ["bgm", "voice", "sfx"] },
+        "duck": { "type": "boolean" },
+        "offset": { "type": "number", "default": 0 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 }
+      }
+    },
+    "track": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["video", "overlay", "text", "audio"] },
+        "clips": { "type": "array", "items": { "$ref": "#/$defs/clip" }, "default": [] }
+      }
+    },
+    "subtitles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["src"],
+      "properties": {
+        "src": { "type": "string" },
+        "burn_in": { "type": "boolean", "default": true },
+        "offset": { "type": "number", "default": 0 },
+        "style": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "font": { "type": "string" },
+            "font_size": { "type": "integer", "minimum": 8, "maximum": 200, "default": 42 },
+            "color": { "type": "string", "default": "#FFFFFF" },
+            "outline": { "type": "string", "default": "#000000" },
+            "outline_width": { "type": "number", "minimum": 0, "maximum": 12, "default": 2.4 },
+            "margin_v": { "type": "integer", "minimum": 0, "maximum": 800, "default": 56 },
+            "align": { "type": "string", "enum": ["left", "center", "right"], "default": "center" }
+          }
+        }
+      }
+    },
+    "weather": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rain": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
+        "rain_intensity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "wind_angle": { "type": "number", "minimum": -80, "maximum": 80, "default": 14 },
+        "wind_strength": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.35 },
+        "wind": { "type": "number", "minimum": 0, "maximum": 1 },
+        "wetness": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 }
+      }
+    },
+    "audioMix": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "normalize": { "type": "boolean", "default": true },
+        "loudness": { "type": "number", "minimum": -70, "maximum": -5, "default": -14 },
+        "true_peak": { "type": "number", "minimum": -9, "maximum": 0, "default": -1.5 },
+        "lra": { "type": "number", "minimum": 1, "maximum": 50, "default": 11 },
+        "sample_rate": { "type": "integer", "minimum": 8000, "maximum": 192000, "default": 48000 },
+        "two_pass": { "type": "boolean", "default": true }
+      }
+    }
+  }
+}

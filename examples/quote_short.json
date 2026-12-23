@@ -1,0 +1,59 @@
+{
+  "name": "example_quote_short",
+  "aspect": "9:16",
+  "width": 720,
+  "height": 1280,
+  "fps": 30,
+  "grade": { "preset": "cinematic" },
+  "audio": { "two_pass": false },
+  "subtitles": {
+    "src": "assets/captions.srt",
+    "burn_in": true,
+    "style": { "font_size": 36, "margin_v": 120 }
+  },
+  "tracks": [
+    {
+      "id": "picture",
+      "type": "video",
+      "clips": [
+        {
+          "type": "image",
+          "src": "assets/photo_c.png",
+          "duration": 4.0,
+          "camera": {
+            "type": "zoom",
+            "from": { "x": 0.5, "y": 0.5, "zoom": 1.0 },
+            "to": { "x": 0.5, "y": 0.48, "zoom": 1.12 },
+            "easing": "ease-in-out"
+          }
+        }
+      ]
+    },
+    {
+      "id": "titles",
+      "type": "text",
+      "clips": [
+        {
+          "type": "title",
+          "text": "Keep the light.",
+          "start": 0.4,
+          "duration": 2.8
+        }
+      ]
+    },
+    {
+      "id": "music",
+      "type": "audio",
+      "clips": [
+        {
+          "type": "audio",
+          "src": "assets/bgm.wav",
+          "duration": 4.0,
+          "role": "bgm",
+          "fade_in": 0.2,
+          "fade_out": 0.4
+        }
+      ]
+    }
+  ]
+}

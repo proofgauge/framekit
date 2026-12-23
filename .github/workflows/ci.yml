@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install FFmpeg and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-noto-cjk
+      - name: Install framekit
+        run: |
+          python -m pip install -U pip
+          pip install -e ".[dev]"
+      - name: Lint
+        run: ruff check src tests examples
+      - name: Unit and CPU render tests
+        run: pytest -q
+      - name: CLI smoke
+        run: |
+          python examples/generate_assets.py
+          framekit validate examples/slideshow.json
+          framekit presets
+          framekit render examples/slideshow.json -o /tmp/slideshow.mp4 --dry-run
+          framekit preview examples/slideshow.json -o /tmp/slideshow-preview.mp4
+          framekit render examples/photoreal_grade.json -o /tmp/grade.mp4
+          framekit probe /tmp/grade.mp4
+          framekit look-sheet examples/assets/photo_a.png -o /tmp/look-sheet.png
+          framekit look examples/assets/clip.mp4 --look ukiyoe --rain 0.35 --wetness 0.3 -o /tmp/look-rain.mp4
+          framekit render examples/looks_rain.yaml -o /tmp/looks-rain.mp4
+          ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -of csv=p=0 /tmp/grade.mp4

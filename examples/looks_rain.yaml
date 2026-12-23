@@ -1,0 +1,41 @@
+name: looks_rain
+aspect: "16:9"
+width: 1280
+height: 720
+fps: 24
+look: oil-baroque
+weather:
+  rain: 0.5
+  wind_angle: 18
+  wind_strength: 0.45
+  wetness: 0.4
+audio:
+  two_pass: false
+tracks:
+  - id: picture
+    type: video
+    clips:
+      - type: image
+        src: assets/photo_a.png
+        duration: 1.5
+        camera:
+          type: kenburns
+          from: { x: 0.5, y: 0.5, zoom: 1.0 }
+          to: { x: 0.54, y: 0.47, zoom: 1.1 }
+          easing: ease-in-out
+  - id: titles
+    type: text
+    clips:
+      - type: title
+        text: Baroque rain
+        start: 0.2
+        duration: 1.1
+  - id: music
+    type: audio
+    clips:
+      - type: audio
+        src: assets/bgm.wav
+        duration: 1.5
+        role: bgm
+        fade_in: 0.1
+        fade_out: 0.2

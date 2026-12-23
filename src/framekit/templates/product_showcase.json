@@ -1,0 +1,76 @@
+{
+  "name": "product_showcase",
+  "aspect": "4:5",
+  "fps": 30,
+  "background": "#f4f1ea",
+  "grade": { "preset": "clean_photo", "sharpen": 0.4 },
+  "tracks": [
+    {
+      "id": "picture",
+      "type": "video",
+      "clips": [
+        {
+          "id": "hero",
+          "type": "image",
+          "src": "assets/photo_a.png",
+          "duration": 2.5,
+          "fit": "contain",
+          "transition_out": { "type": "xfade", "name": "smoothleft", "duration": 0.4 }
+        },
+        {
+          "id": "detail",
+          "type": "image",
+          "src": "assets/photo_b.png",
+          "duration": 2.5,
+          "camera": {
+            "type": "pan",
+            "from": { "x": 0.42, "y": 0.5, "zoom": 1.08 },
+            "to": { "x": 0.58, "y": 0.5, "zoom": 1.08 },
+            "easing": "linear"
+          }
+        }
+      ]
+    },
+    {
+      "id": "titles",
+      "type": "text",
+      "clips": [
+        {
+          "id": "lt",
+          "type": "lower_third",
+          "text": "Proofgauge Kit",
+          "subtitle": "CPU-only product reel",
+          "start": 0.4,
+          "duration": 3.2
+        }
+      ]
+    },
+    {
+      "id": "vo",
+      "type": "audio",
+      "clips": [
+        {
+          "id": "bed",
+          "type": "audio",
+          "src": "assets/bgm.wav",
+          "duration": 4.6,
+          "role": "bgm",
+          "volume": 0.7,
+          "duck": true,
+          "fade_in": 0.2,
+          "fade_out": 0.5
+        },
+        {
+          "id": "narration",
+          "type": "audio",
+          "src": "assets/voice.wav",
+          "start": 0.6,
+          "duration": 2.4,
+          "role": "voice",
+          "fade_in": 0.05,
+          "fade_out": 0.1
+        }
+      ]
+    }
+  ]
+}
