@@ -17,6 +17,7 @@ class AudioInput:
 
 
 def _delay_ms(seconds: float) -> int:
+    """Legacy non-negative delay, rounded to the nearest millisecond (ties to even)."""
     return max(0, int(round(seconds * 1000)))
 
 
@@ -28,7 +29,7 @@ def clip_audio_filters(
     label: str,
 ) -> str:
     clip = item.clip
-    start = item.start + clip.offset
+    start = item.effective_start
     duration = item.duration
     parts = [
         f"[{input_index}:a]",
@@ -47,6 +48,13 @@ def clip_audio_filters(
     if delay:
         parts.append(f"adelay={delay}|{delay}")
     parts.append("apad")
+    if start < 0.0:
+        # Shift the already trimmed/faded clip, rather than restarting its content
+        # or fades at time zero. Pad first so a physically short source stays silent
+        # when the discarded portion extends beyond its last available sample.
+        discard = round(-start * sample_rate)
+        if discard:
+            parts.extend([f"atrim=start_sample={discard}", "asetpts=PTS-STARTPTS"])
     chain = ",".join(parts[1:])
     return f"{parts[0]}{chain}[{label}]"
 
@@ -74,6 +82,11 @@ def build_audio_graph(
     duration = timeline.duration
     sample_rate = mix.sample_rate
     filters: list[str] = []
+    # Excluded clips must not participate in mixing or ducking. A caller may also
+    # pass AudioInputs directly, without going through compile_timeline.
+    audio_inputs = [
+        audio for audio in audio_inputs if audio.clip.intersects_project(duration)
+    ]
 
     if not audio_inputs:
         filters.append(

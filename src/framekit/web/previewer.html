@@ -47,17 +47,36 @@
     label { display: grid; grid-template-columns: 110px 1fr 48px; gap: 8px; align-items: center; margin: 6px 0; }
     input[type="range"] { width: 100%; }
     .timeline { margin-top: 12px; }
-    .track { display: flex; gap: 4px; margin: 6px 0; min-height: 28px; }
-    .clip {
-      background: var(--track);
-      border-left: 3px solid var(--accent);
-      padding: 4px 8px;
+    .timeline-axis { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+    .track-name { margin-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
+    .track {
+      position: relative;
+      margin: 4px 0;
+      min-height: 28px;
+      overflow: hidden;
+      background: #13151a;
       border-radius: 4px;
+      box-shadow: inset 0 0 0 1px var(--line);
+    }
+    .clip {
+      position: absolute;
+      height: 24px;
+      background: var(--track);
+      box-shadow: inset 3px 0 var(--accent);
+      border-radius: 3px;
+      overflow: hidden;
+      font-size: 12px;
+    }
+    .clip span {
+      display: block;
+      padding: 3px 8px;
       overflow: hidden;
       white-space: nowrap;
       text-overflow: ellipsis;
-      font-size: 12px;
     }
+    .clip-times { margin: 4px 0 12px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+    .clip-times summary { cursor: pointer; }
+    .clip-times ol { margin: 4px 0; padding-left: 24px; }
     textarea {
       width: 100%;
       min-height: 180px;
@@ -88,10 +107,13 @@
   </header>
   <main>
     <section>
-      <h2>Canvas preview</h2>
+      <h2>Still and camera sketch</h2>
       <canvas id="stage" width="960" height="540"></canvas>
+      <p class="meta">16:9 canvas, optional still, first camera's from/to poses only, fixed three-second loop and basic grade controls. This is not timeline playback.</p>
+      <h2>Recipe timing (nominal seconds)</h2>
+      <p class="meta">Bars show recipe placement, including audio sync offsets, before the compiler's output frame/sample timing. This sketch does not validate visual overlap rules or guarantee that short intervals occupy a rendered frame. Use <code>framekit validate</code> and inspect an actual <code>framekit preview</code> or render before delivery.</p>
       <div class="timeline" id="timeline"></div>
-      <p class="meta" id="status">Load a project JSON and an optional still to preview grade and Ken Burns.</p>
+      <p class="meta" id="status" role="status">Load a project JSON and an optional still to preview grade and Ken Burns.</p>
     </section>
     <section>
       <h2>Project</h2>
@@ -117,7 +139,7 @@
       <label>Saturation <input id="saturation" type="range" min="0" max="2" step="0.01" value="1" /><span id="saturationV">1</span></label>
       <label>Gamma <input id="gamma" type="range" min="0.6" max="1.6" step="0.01" value="1" /><span id="gammaV">1</span></label>
       <label>Vignette <input id="vignette" type="range" min="0" max="1" step="0.01" value="0" /><span id="vignetteV">0</span></label>
-      <p class="meta">This page never uploads files. It is a local sketch of timing and look; final pixels come from <code>framekit render</code>.</p>
+      <p class="meta">This page never uploads files or probes media durations. It does not apply all camera, grade, subtitle, audio, transition, look or weather options. Use <code>framekit validate</code> and <code>framekit render</code> for asset checks and final output.</p>
     </section>
   </main>
   <script>
@@ -128,6 +150,8 @@
       clean_photo: { exposure: 0.02, contrast: 1.06, saturation: 1.04, gamma: 1.0, vignette: 0.08 },
       monochrome_noir: { exposure: -0.06, contrast: 1.32, saturation: 0, gamma: 0.90, vignette: 0.52 }
     };
+    const GRADE_KEYS = ["exposure", "contrast", "saturation", "gamma", "vignette"];
+    const DEFAULT_GRADE = { exposure: 0, contrast: 1, saturation: 1, gamma: 1, vignette: 0 };
     const stage = document.getElementById("stage");
     const ctx = stage.getContext("2d");
     const jsonText = document.getElementById("jsonText");
@@ -135,7 +159,10 @@
     let image = null;
     let project = null;
     let playing = false;
+    let animationFrame = null;
     let t0 = 0;
+    let projectLoadVersion = 0;
+    let editorDirty = false;
 
     function $(id) { return document.getElementById(id); }
     function gradeFromUI() {
@@ -148,7 +175,7 @@
       };
     }
     function setGrade(g) {
-      for (const key of ["exposure", "contrast", "saturation", "gamma", "vignette"]) {
+      for (const key of GRADE_KEYS) {
         if (g[key] == null) continue;
         $(key).value = g[key];
         $(key + "V").textContent = Number(g[key]).toFixed(2);
@@ -162,14 +189,73 @@
     }
     function lerp(a, b, t) { return a + (b - a) * t; }
 
+    function isRecord(value) {
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    }
+
+    function checkRecipeShape(candidate) {
+      // This is a structural check for the sketch, not full framekit validation.
+      if (!isRecord(candidate)) throw new Error("Expected a project JSON object");
+      if (!Array.isArray(candidate.tracks) || candidate.tracks.length === 0) {
+        throw new Error("tracks must be a nonempty array");
+      }
+      candidate.tracks.forEach((track, index) => {
+        if (!isRecord(track)) throw new Error("tracks[" + index + "] must be an object");
+        if (track.clips !== undefined && !Array.isArray(track.clips)) {
+          throw new Error("tracks[" + index + "].clips must be an array");
+        }
+        (track.clips || []).forEach((clip, n) => {
+          if (!isRecord(clip)) throw new Error("tracks[" + index + "].clips[" + n + "] must be an object");
+        });
+      });
+    }
+
+    function enableProjectControls(enabled) {
+      $("playBtn").disabled = !enabled;
+      for (const key of GRADE_KEYS) $(key).disabled = !enabled;
+    }
+
+    function stopCamera() {
+      playing = false;
+      if (animationFrame !== null) {
+        cancelAnimationFrame(animationFrame);
+        animationFrame = null;
+      }
+      $("playBtn").textContent = "Play camera";
+    }
+
+    function clearProject(message) {
+      project = null;
+      stopCamera();
+      enableProjectControls(false);
+      setGrade(DEFAULT_GRADE);
+      $("timeline").replaceChildren();
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, stage.width, stage.height);
+      ctx.fillStyle = "#ece7dc";
+      ctx.font = "24px sans-serif";
+      ctx.fillText("Project not previewed", 40, stage.height / 2);
+      status.textContent = message;
+      // Leave the editor text and the selected still available for recovery.
+    }
+
     function parseProject() {
-      project = JSON.parse(jsonText.value);
-      const preset = project.grade && project.grade.preset;
-      const base = Object.assign({ exposure: 0, contrast: 1, saturation: 1, gamma: 1, vignette: 0 }, PRESETS[preset] || {});
-      setGrade(Object.assign(base, project.grade || {}));
-      drawTimeline();
-      drawFrame(0);
-      status.textContent = (project.name || "untitled") + " · " + ((project.tracks || []).length) + " tracks";
+      try {
+        const candidate = JSON.parse(jsonText.value);
+        checkRecipeShape(candidate);
+        const timing = resolveRecipeTiming(candidate);
+        const preset = candidate.grade && candidate.grade.preset;
+        const grade = Object.assign({}, DEFAULT_GRADE, PRESETS[preset] || {}, candidate.grade || {});
+        // Replace the active recipe only after parsing, checking and resolving it.
+        project = candidate;
+        setGrade(grade);
+        enableProjectControls(true);
+        drawTimeline(timing);
+        drawFrame(0);
+        status.textContent = (project.name || "untitled") + " · " + project.tracks.length + " tracks";
+      } catch (err) {
+        clearProject("Project JSON not previewed: " + String(err));
+      }
     }
 
     function firstCamera() {
@@ -181,36 +267,192 @@
       return null;
     }
 
-    function drawTimeline() {
-      const root = $("timeline");
-      root.innerHTML = "";
-      if (!project) return;
-      let maxEnd = 0.1;
-      for (const track of project.tracks || []) {
-        let cursor = 0;
-        for (const clip of track.clips || []) {
-          const start = clip.start == null ? cursor : clip.start;
-          const dur = clip.duration || 3;
-          maxEnd = Math.max(maxEnd, start + dur);
-          cursor = start + dur - ((clip.transition_out && clip.transition_out.duration) || 0);
-        }
+    function validTime(value, allowZero = false) {
+      return Number.isFinite(value) && (allowZero ? value >= 0 : value > 0) ? value : null;
+    }
+
+    function clipDuration(clip) {
+      if (clip.duration != null) return validTime(clip.duration);
+      // Only these types have a 3-second default in the Python timeline.
+      return ["image", "color", "title", "lower_third"].includes(clip.type) ? 3 : null;
+    }
+
+    function outgoingOverlap(clip, duration) {
+      const transition = clip.transition_out;
+      if (transition == null || transition.type === "cut") return 0;
+      if ((transition.type ?? "xfade") !== "xfade") return null;
+      const requested = validTime(transition.duration ?? 0.5, true);
+      if (requested === null || requested > 5 || duration === null) return null;
+      return Math.min(requested, Math.max(0, duration - 0.04));
+    }
+
+    // Python timeline.py is authoritative; this resolves only JSON-visible
+    // recipe timing once for the axis, bars, and labels, without media probes.
+    function resolveRecipeTiming(recipe) {
+      let maxEnd = 0;
+      let unresolved = false;
+      const visual = clip => ["video", "image", "color"].includes(clip.type);
+      const tracks = (recipe.tracks || []).map(track => {
+        let previous = null;
+        const items = (track.clips || []).map((clip, index) => {
+          const duration = clipDuration(clip);
+          let nominalStart;
+          if (clip.start != null) nominalStart = validTime(clip.start, true);
+          else if (previous === null) nominalStart = 0;
+          else {
+            let overlap = previous.overlap;
+            if (overlap !== null && overlap > 0 && track.type === "video"
+                && visual(previous.clip) && visual(clip)) {
+              overlap = duration === null ? null : Math.min(overlap, Math.max(0, duration - 0.04));
+            }
+            nominalStart = previous.nominalEnd !== null && overlap !== null
+              ? previous.nominalEnd - overlap : null;
+          }
+          const nominalEnd = nominalStart !== null && duration !== null
+              && Number.isFinite(nominalStart + duration) ? nominalStart + duration : null;
+          previous = { clip, nominalEnd, overlap: outgoingOverlap(clip, duration) };
+          // Shift audio on the displayed program axis, not the sequential cursor.
+          const shifted = track.type === "audio" && clip.type === "audio";
+          const offset = shifted && clip.offset !== undefined
+            ? (Number.isFinite(clip.offset) ? clip.offset : null) : 0;
+          const start = nominalStart !== null && offset !== null && Number.isFinite(nominalStart + offset)
+            ? nominalStart + offset : null;
+          const end = start !== null && duration !== null && Number.isFinite(start + duration)
+            ? start + duration : null;
+          if (end === null) unresolved = true;
+          else maxEnd = Math.max(maxEnd, end);
+          return { clip, index, start, duration, end, nominalStart, shifted, offset };
+        });
+        return { track, items };
+      });
+      // A declared hard duration determines the axis even if media is unresolved.
+      const duration = recipe.duration != null ? validTime(recipe.duration)
+        : unresolved ? null : validTime(maxEnd);
+      return { tracks, duration, unresolved };
+    }
+
+    function visibleClipLayout(items, duration) {
+      if (duration === null) return { bars: [], laneCount: 1 };
+      const visible = items
+        .filter(item => item.start !== null && item.end !== null
+          && item.start < duration && item.end > 0 && item.end > item.start)
+        .sort((a, b) => a.start - b.start || a.index - b.index);
+      const laneEnds = [];
+      const bars = visible.map(item => {
+        const start = Math.max(0, item.start);
+        const end = Math.min(duration, item.end);
+        let lane = laneEnds.findIndex(laneEnd => laneEnd <= start);
+        if (lane === -1) lane = laneEnds.length;
+        laneEnds[lane] = end;
+        return {
+          item, lane,
+          left: start / duration * 100,
+          width: (end - start) / duration * 100
+        };
+      });
+      return { bars, laneCount: Math.max(1, laneEnds.length) };
+    }
+
+    function seconds(value) {
+      return value === null ? "unknown" : Number(value.toPrecision(12)) + "s";
+    }
+
+    function clipLabel(item, axisDuration) {
+      const clip = item.clip;
+      let label = (clip.text || clip.src || clip.type || "(unnamed)") + " · "
+        + seconds(item.start) + " to " + seconds(item.end)
+        + " (duration " + seconds(item.duration) + ")";
+      if (item.duration === null) {
+        label += clip.duration == null && ["video", "audio"].includes(clip.type)
+          ? " — needs media probe or explicit duration" : " — duration unresolved";
       }
-      for (const track of project.tracks || []) {
-        const row = document.createElement("div");
-        row.className = "track";
-        let cursor = 0;
-        for (const clip of track.clips || []) {
-          const start = clip.start == null ? cursor : clip.start;
-          const dur = clip.duration || 3;
-          const el = document.createElement("div");
-          el.className = "clip";
-          el.style.marginLeft = (start / maxEnd * 100) + "%";
-          el.style.width = Math.max(8, dur / maxEnd * 100) + "%";
-          el.textContent = (clip.text || clip.src || clip.type) + " · " + dur + "s";
-          row.appendChild(el);
-          cursor = start + dur - ((clip.transition_out && clip.transition_out.duration) || 0);
+      if (item.shifted && item.offset !== 0) {
+        label += " — nominal start " + seconds(item.nominalStart)
+          + ", audio sync offset " + seconds(item.offset);
+      }
+      if (item.end !== null && item.end <= 0) {
+        label += " — outside project start";
+      } else if (item.start !== null && item.start < 0) {
+        label += " — clipped at project start";
+      }
+      if (axisDuration !== null && item.start !== null && item.start >= axisDuration) {
+        label += " — outside project duration";
+      } else if (axisDuration !== null && item.end !== null && item.end > axisDuration) {
+        label += " — clipped at project end";
+      }
+      return label;
+    }
+
+    function drawTimeline(timing = project && resolveRecipeTiming(project)) {
+      const root = $("timeline");
+      root.replaceChildren();
+      if (!timing) return;
+      const note = document.createElement("p");
+      note.className = "meta";
+      if (timing.duration === null) {
+        note.textContent = timing.unresolved
+          ? "Time scale unavailable: unresolved clip timing. See the clip timings below; enter explicit media durations or use framekit validate with the assets."
+          : "Time scale unavailable: project duration must be positive.";
+      } else {
+        note.textContent = "Nominal recipe duration: " + seconds(timing.duration)
+          + ". Overlaps use separate lanes; short or out-of-range clips remain in the timing list."
+          + (timing.unresolved ? " Unresolved clips have no bars." : "");
+        const axis = document.createElement("div");
+        axis.className = "timeline-axis";
+        for (const time of [0, timing.duration / 2, timing.duration]) {
+          const tick = document.createElement("span");
+          tick.textContent = seconds(time);
+          axis.appendChild(tick);
         }
-        root.appendChild(row);
+        // The axis and all tracks share the same horizontal time scale.
+        root.appendChild(note);
+        root.appendChild(axis);
+      }
+      if (timing.duration === null) root.appendChild(note);
+
+      for (const { track, items } of timing.tracks) {
+        const heading = document.createElement("div");
+        heading.className = "track-name";
+        heading.textContent = (track.id || "(unnamed track)") + " · " + (track.type || "track");
+        root.appendChild(heading);
+        if (timing.duration !== null) {
+          const layout = visibleClipLayout(items, timing.duration);
+          const row = document.createElement("div");
+          row.className = "track";
+          row.style.height = (layout.laneCount * 28) + "px";
+          row.setAttribute("aria-hidden", "true");
+          for (const bar of layout.bars) {
+            const el = document.createElement("div");
+            el.className = "clip";
+            el.style.left = bar.left + "%";
+            el.style.width = bar.width + "%";
+            el.style.top = (bar.lane * 28 + 2) + "px";
+            el.title = clipLabel(bar.item, timing.duration);
+            const text = document.createElement("span");
+            text.textContent = (bar.item.clip.text || bar.item.clip.src || bar.item.clip.type)
+              + " · " + seconds(bar.item.duration);
+            el.appendChild(text);
+            row.appendChild(el);
+          }
+          root.appendChild(row);
+        }
+        // No fake minimum bar widths or invisible oversized hit targets:
+        // textual timing is always available independently of the scaled chart.
+        const details = document.createElement("details");
+        details.className = "clip-times";
+        const summary = document.createElement("summary");
+        summary.textContent = "Clip timings (" + items.length + ")";
+        details.appendChild(summary);
+        details.open = timing.duration === null || items.some(item => item.end === null
+          || item.start < 0 || item.end > timing.duration);
+        const list = document.createElement("ol");
+        for (const item of items) {
+          const line = document.createElement("li");
+          line.textContent = clipLabel(item, timing.duration);
+          list.appendChild(line);
+        }
+        details.appendChild(list);
+        root.appendChild(details);
       }
     }
 
@@ -242,6 +484,7 @@
     }
 
     function drawFrame(progress) {
+      if (!project) return;
       ctx.fillStyle = "#000";
       ctx.fillRect(0, 0, stage.width, stage.height);
       const cam = firstCamera();
@@ -271,10 +514,11 @@
     }
 
     function tick(now) {
+      animationFrame = null;
       if (!playing) return;
       const p = ((now - t0) / 3000) % 1;
       drawFrame(p);
-      requestAnimationFrame(tick);
+      animationFrame = requestAnimationFrame(tick);
     }
 
     $("projectFile").parentElement.addEventListener("click", () => $("projectFile").click());
@@ -282,8 +526,17 @@
     $("projectFile").addEventListener("change", async (ev) => {
       const file = ev.target.files[0];
       if (!file) return;
-      jsonText.value = await file.text();
-      parseProject();
+      const version = ++projectLoadVersion;
+      editorDirty = false;
+      clearProject("Reading project JSON…");
+      try {
+        const source = await file.text();
+        if (version !== projectLoadVersion) return;
+        jsonText.value = source;
+        parseProject();
+      } catch (err) {
+        if (version === projectLoadVersion) clearProject("Could not read project JSON: " + String(err));
+      }
     });
     $("imageFile").addEventListener("change", (ev) => {
       const file = ev.target.files[0];
@@ -293,19 +546,37 @@
       img.onload = () => { image = img; drawFrame(0); };
       img.src = url;
     });
-    jsonText.addEventListener("change", parseProject);
-    $("playBtn").addEventListener("click", () => {
-      playing = !playing;
-      $("playBtn").textContent = playing ? "Pause camera" : "Play camera";
-      if (playing) { t0 = performance.now(); requestAnimationFrame(tick); }
+    // Never present a previous chart as a newly edited or pending recipe.
+    jsonText.addEventListener("input", () => {
+      ++projectLoadVersion;
+      if (!editorDirty) clearProject("JSON edited. Leave the field to refresh.");
+      editorDirty = true;
     });
-    for (const key of ["exposure", "contrast", "saturation", "gamma", "vignette"]) {
+    function commitEditor() {
+      ++projectLoadVersion;
+      editorDirty = false;
+      parseProject();
+    }
+    jsonText.addEventListener("change", commitEditor);
+    jsonText.addEventListener("blur", () => {
+      // Editing then restoring the original text may not fire "change".
+      if (editorDirty) commitEditor();
+    });
+    $("playBtn").addEventListener("click", () => {
+      if (!project) return;
+      if (playing) { stopCamera(); return; }
+      playing = true;
+      $("playBtn").textContent = "Pause camera";
+      t0 = performance.now();
+      animationFrame = requestAnimationFrame(tick);
+    });
+    for (const key of GRADE_KEYS) {
       $(key).addEventListener("input", () => {
         $(key + "V").textContent = Number($(key).value).toFixed(2);
         drawFrame(0);
       });
     }
-    try { parseProject(); } catch (err) { status.textContent = String(err); }
+    parseProject();
   </script>
 </body>
 </html>

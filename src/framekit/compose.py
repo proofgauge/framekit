@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from uuid import uuid4
 
 from framekit.audio import (
     AudioInput,
@@ -14,6 +16,7 @@ from framekit.audio import (
     parse_loudnorm_stats,
 )
 from framekit.camera import camera_zoompan_filter, is_static
+from framekit.delivery import check_output_target, require_output, staged_delivery
 from framekit.errors import CompileError, RenderError
 from framekit.ffmpeg import format_command, quote_filter_path, run_command, which_ffmpeg
 from framekit.fonts import find_font
@@ -21,14 +24,19 @@ from framekit.grade import grade_filters
 from framekit.models import Project
 from framekit.subtitles import load_cues, shift_cues, write_ass
 from framekit.timeline import (
+    VISUAL_CLIP_TYPES,
     ResolvedClip,
     Timeline,
     build_timeline,
     resolve_asset,
     sequential_xfade_plan,
 )
-from framekit.titles import write_titles_ass
+from framekit.titles import collect_title_cues, write_titles_ass
 from framekit.validate import validate_project_file
+
+# Retain the former compose helpers for callers while sharing the implementation.
+_check_output_target = check_output_target
+_require_output = require_output
 
 
 def _even(value: int) -> int:
@@ -66,6 +74,8 @@ class CompiledGraph:
     work_dir: Path
     command: str = ""
     inputs: list[str] = field(default_factory=list)
+    titles_ass: Path | None = None
+    subtitles_ass: Path | None = None
 
 
 class _Graph:
@@ -143,6 +153,12 @@ def _prepare_visual_clip(
 
         use_camera = clip.camera is not None and not is_static(clip.camera) and clip.fit == "cover"
         if use_camera:
+            # zoompan uses d=1 (one output frame per input frame) at the
+            # output rate. Put a moving video's trimmed source on that rate
+            # first so decoding a different source FPS does not retime it.
+            # Images already enter through a loop at the output frame rate.
+            if clip.type == "video":
+                chain.append(f"fps={fps:.4f}")
             hw, hh = width * headroom, height * headroom
             chain.extend(
                 [
@@ -200,34 +216,112 @@ def _prepare_visual_clip(
     return out
 
 
-def _concat_or_xfade(
+@dataclass(frozen=True)
+class _VisualSpan:
+    item: ResolvedClip
+    start_frame: int
+    end_frame: int
+    label: str
+
+
+def _frame_at(seconds: float, fps: float) -> int:
+    # Quantize absolute boundaries, not each duration separately. This avoids
+    # accumulating fractional-frame rounding across an edit.
+    return math.floor(seconds * fps + 0.5)
+
+
+def _grid_span(
+    item: ResolvedClip, fps: float, program_frames: int, hard_limit: bool
+) -> tuple[ResolvedClip, int, int] | None:
+    start_frame = _frame_at(item.start, fps)
+    end_frame = _frame_at(item.end, fps)
+    if hard_limit and start_frame >= program_frames:
+        # Asset/placement validation has already happened. This clip cannot
+        # contribute to the encoded interval, so do not add an FFmpeg input.
+        return None
+    if end_frame <= start_frame:
+        name = item.clip.id or item.clip.src or item.clip.type
+        raise CompileError(f"Visual clip {name!r} on track {item.track_id!r} occupies no output frames")
+    return (
+        replace(item, start=start_frame / fps, duration=(end_frame - start_frame) / fps),
+        start_frame,
+        end_frame,
+    )
+
+
+def _overlay_span(
     graph: _Graph,
-    labels: list[str],
-    clips: list[ResolvedClip],
+    primary: str,
+    secondary: str,
+    first_frame: int,
+    end_frame: int,
+    fps: float,
+    *,
+    x: str = "0",
+    y: str = "0",
 ) -> str:
-    if not labels:
-        raise CompileError("Cannot compose an empty visual sequence")
+    """Composite only the occupied interval on the primary program frame clock."""
+    delayed = graph.label("vd")
+    graph.add(f"[{secondary}]setpts=PTS-STARTPTS+{first_frame / fps:.9f}/TB[{delayed}]")
+    out = graph.label("ovl")
+    enable = f"gte(n,{first_frame})*lt(n,{end_frame})"
+    graph.add(
+        f"[{primary}][{delayed}]overlay=x={x}:y={y}:enable='{enable}':"
+        f"eof_action=pass:repeatlast=0:shortest=0[{out}]"
+    )
+    return out
+
+
+def _fit_span_frames(graph: _Graph, label: str, frame_count: int, fps: float) -> str:
+    """Keep later visual edits on the declared frame boundaries even for a short source."""
+    out = graph.label("vf")
+    graph.add(
+        f"[{label}]tpad=stop_mode=clone:stop={frame_count},trim=end_frame={frame_count},"
+        f"setpts=N/({fps:.4f}*TB),fps={fps:.4f},format=yuv420p,setsar=1,settb=AVTB[{out}]"
+    )
+    return out
+
+
+def _concat_visual_cuts(graph: _Graph, labels: list[str], fps: float) -> str:
     if len(labels) == 1:
         return labels[0]
-    plan = sequential_xfade_plan(clips)
-    current = labels[0]
-    timeline_end = clips[0].duration
-    for index in range(1, len(labels)):
-        fade = plan[index - 1][1]
-        nxt = labels[index]
+    out = graph.label("vcuts")
+    joined = "".join(f"[{label}]" for label in labels)
+    # All inputs have zero-origin PTS. Batch adjacent cuts rather than
+    # traversing the same growing video stream once per cut.
+    graph.add(
+        f"{joined}concat=n={len(labels)}:v=1:a=0,"
+        f"setpts=N/({fps:.4f}*TB),fps={fps:.4f},"
+        f"format=yuv420p,setsar=1,settb=AVTB[{out}]"
+    )
+    return out
+
+
+def _compose_visual_run(graph: _Graph, spans: list[_VisualSpan], fps: float) -> str:
+    """Compose one uninterrupted run using cuts or validated xfade overlaps."""
+    pending_cuts = [spans[0].label]
+    for previous, nxt in zip(spans[:-1], spans[1:], strict=True):
+        overlap = previous.end_frame - nxt.start_frame
+        if overlap < 0:
+            raise CompileError("A visual run contains a gap")
+        if overlap == 0:
+            pending_cuts.append(nxt.label)
+            continue
+        if overlap >= min(
+            previous.end_frame - previous.start_frame, nxt.end_frame - nxt.start_frame
+        ):
+            raise CompileError(f"Xfade cannot fit the output frame grid in track {nxt.item.track_id!r}")
+        current = _concat_visual_cuts(graph, pending_cuts, fps)
         out = graph.label("vx")
-        if fade > 0.01:
-            offset = max(0.0, timeline_end - fade)
-            name = clips[index - 1].clip.transition_out.name if clips[index - 1].clip.transition_out else "fade"
-            graph.add(
-                f"[{current}][{nxt}]xfade=transition={name}:duration={fade:.4f}:offset={offset:.4f}[{out}]"
-            )
-            timeline_end = timeline_end + clips[index].duration - fade
-        else:
-            graph.add(f"[{current}][{nxt}]concat=n=2:v=1:a=0[{out}]")
-            timeline_end = timeline_end + clips[index].duration
-        current = out
-    return current
+        offset = (nxt.start_frame - spans[0].start_frame) / fps
+        name = previous.item.clip.transition_out.name if previous.item.clip.transition_out else "fade"
+        graph.add(
+            f"[{current}][{nxt.label}]xfade=transition={name}:duration={overlap / fps:.6f}:"
+            f"offset={offset:.6f},setpts=PTS-STARTPTS,fps={fps:.4f},"
+            f"format=yuv420p,setsar=1,settb=AVTB[{out}]"
+        )
+        pending_cuts = [out]
+    return _concat_visual_cuts(graph, pending_cuts, fps)
 
 
 def compile_timeline(
@@ -238,9 +332,24 @@ def compile_timeline(
     work_dir: Path,
     loudnorm_suffix: str = "",
     burn_text: bool = True,
+    materialize_sidecars: bool = True,
 ) -> CompiledGraph:
     project = timeline.project
     width, height, fps = _canvas_for(project, preview)
+    # Use the same frame rate for the frame grid and the emitted FFmpeg rate.
+    fps = float(f"{fps:.4f}")
+    if fps <= 0:
+        raise CompileError("Output frame rate is too small for FFmpeg rate precision")
+    program_frames = (
+        math.floor(timeline.duration * fps + 1e-9)
+        if project.duration is not None else _frame_at(timeline.duration, fps)
+    )
+    if program_frames <= 0:
+        raise CompileError("Timeline occupies no output frames")
+    program_duration = program_frames / fps
+    # One encoded program duration for video, text sidecars, the audio graph,
+    # loudness measurement, and the final command. Preserve nominal placement.
+    timeline = replace(timeline, duration=program_duration)
     headroom = 2 if preview else 3
     graph = _Graph()
     inputs: list[str] = []
@@ -253,85 +362,43 @@ def compile_timeline(
 
     visual_tracks = timeline.tracks_of("video")
     overlay_tracks = timeline.tracks_of("overlay")
-    program_label: str | None = None
 
-    def realize_track(track_clips: list[ResolvedClip]) -> str | None:
-        labels: list[str] = []
-        kept: list[ResolvedClip] = []
+    # The canvas defines the whole program clock. Separate visual runs are
+    # composited only at their resolved frame intervals. Empty lower/upper track
+    # regions therefore show the background/lower track, never a cloned frame.
+    program_label = graph.label("bg")
+    graph.add(
+        f"color=c={_hex_color(project.background)}:s={width}x{height}:"
+        f"d={program_duration:.6f}:r={fps:.4f},format=yuv420p,setsar=1,settb=AVTB[{program_label}]"
+    )
+
+    def realize_track(track_clips: list[ResolvedClip]) -> list[list[_VisualSpan]]:
+        kept = []
         for item in track_clips:
-            clip = item.clip
-            if clip.type in {"title", "lower_third"}:
-                # Titles and lower thirds are burned later through ASS / libass.
+            if item.clip.type in {"title", "lower_third"}:
                 continue
+            if item.clip.type not in VISUAL_CLIP_TYPES:
+                raise CompileError(f"Unsupported clip type {item.clip.type!r} on video track {item.track_id!r}")
+            kept.append(item)
+        # Validate again for callers that construct a Timeline themselves.
+        sequential_xfade_plan(kept)
+        runs: list[list[_VisualSpan]] = []
+        for item in kept:
+            clip = item.clip
+            gridded = _grid_span(item, fps, program_frames, project.duration is not None)
+            if gridded is None:
+                continue
+            grid_item, start_frame, end_frame = gridded
             input_index = None
             if clip.src and clip.type in {"video", "image"}:
                 path = resolve_asset(timeline.project_dir, clip.src)
                 extra = None
                 if clip.type == "image":
-                    extra = ["-loop", "1", "-framerate", f"{fps:.4f}", "-t", f"{item.duration:.4f}"]
+                    extra = ["-loop", "1", "-framerate", f"{fps:.4f}", "-t", f"{grid_item.duration:.6f}"]
                 input_index = add_file_input(path, extra)
-            labels.append(
-                _prepare_visual_clip(
-                    graph,
-                    item,
-                    input_index,
-                    width=width,
-                    height=height,
-                    fps=fps,
-                    background=project.background,
-                    project_dir=timeline.project_dir,
-                    preview=preview,
-                    headroom=headroom,
-                )
-            )
-            kept.append(item)
-        if not labels:
-            return None
-        return _concat_or_xfade(graph, labels, kept)
-
-    if visual_tracks:
-        program_label = realize_track(visual_tracks[0].clips)
-        for extra_track in visual_tracks[1:]:
-            extra_label = realize_track(extra_track.clips)
-            if extra_label is None:
-                continue
-            if program_label is None:
-                program_label = extra_label
-            else:
-                out = graph.label("ovl")
-                graph.add(f"[{program_label}][{extra_label}]overlay=0:0:eof_action=pass[{out}]")
-                program_label = out
-
-    if program_label is None:
-        bg = graph.label("bg")
-        graph.add(
-            f"color=c={_hex_color(project.background)}:s={width}x{height}:"
-            f"d={timeline.duration:.4f}:r={fps:.4f}[{bg}]"
-        )
-        program_label = bg
-
-    # Pad or trim the program to the resolved timeline duration.
-    fitted = graph.label("fit")
-    graph.add(
-        f"[{program_label}]tpad=stop_mode=clone:stop_duration={timeline.duration:.4f},"
-        f"trim=duration={timeline.duration:.4f},setpts=PTS-STARTPTS,"
-        f"fps={fps:.4f},format=yuv420p,setsar=1,settb=AVTB[{fitted}]"
-    )
-    program_label = fitted
-
-    for track in overlay_tracks:
-        for item in track.clips:
-            clip = item.clip
-            if not clip.src:
-                continue
-            path = resolve_asset(timeline.project_dir, clip.src)
-            extra = None
-            if clip.type == "image":
-                extra = ["-loop", "1", "-framerate", f"{fps:.4f}", "-t", f"{item.duration:.4f}"]
-            input_index = add_file_input(path, extra)
-            prepared = _prepare_visual_clip(
+            label = _prepare_visual_clip(
                 graph,
-                item,
+                grid_item,
                 input_index,
                 width=width,
                 height=height,
@@ -341,17 +408,62 @@ def compile_timeline(
                 preview=preview,
                 headroom=headroom,
             )
-            # Overlays are scaled to canvas by default; honor optional x/y.
-            delayed = graph.label("od")
-            graph.add(f"[{prepared}]setpts=PTS+{item.start:.4f}/TB[{delayed}]")
+            label = _fit_span_frames(graph, label, end_frame - start_frame, fps)
+            span = _VisualSpan(grid_item, start_frame, end_frame, label)
+            if runs and start_frame <= runs[-1][-1].end_frame:
+                runs[-1].append(span)
+            else:
+                runs.append([span])
+        return runs
+
+    for track in visual_tracks:
+        for spans in realize_track(track.clips):
+            run_label = _compose_visual_run(graph, spans, fps)
+            program_label = _overlay_span(
+                graph, program_label, run_label, spans[0].start_frame, spans[-1].end_frame, fps
+            )
+
+    # Pad or trim the program to the resolved timeline duration.
+    fitted = graph.label("fit")
+    graph.add(
+        f"[{program_label}]tpad=stop_mode=clone:stop_duration={program_duration:.6f},"
+        f"trim=end_frame={program_frames},setpts=PTS-STARTPTS,"
+        f"fps={fps:.4f},format=yuv420p,setsar=1,settb=AVTB[{fitted}]"
+    )
+    program_label = fitted
+
+    for track in overlay_tracks:
+        for item in track.clips:
+            clip = item.clip
+            if not clip.src:
+                continue
+            gridded = _grid_span(item, fps, program_frames, project.duration is not None)
+            if gridded is None:
+                continue
+            grid_item, start_frame, end_frame = gridded
+            path = resolve_asset(timeline.project_dir, clip.src)
+            extra = None
+            if clip.type == "image":
+                extra = ["-loop", "1", "-framerate", f"{fps:.4f}", "-t", f"{grid_item.duration:.6f}"]
+            input_index = add_file_input(path, extra)
+            prepared = _prepare_visual_clip(
+                graph,
+                grid_item,
+                input_index,
+                width=width,
+                height=height,
+                fps=fps,
+                background=project.background,
+                project_dir=timeline.project_dir,
+                preview=preview,
+                headroom=headroom,
+            )
+            prepared = _fit_span_frames(graph, prepared, end_frame - start_frame, fps)
             x = "0" if clip.x is None else f"{clip.x:.2f}"
             y = "0" if clip.y is None else f"{clip.y:.2f}"
-            out = graph.label("ov")
-            enable = f"between(t,{item.start:.4f},{item.end:.4f})"
-            graph.add(
-                f"[{program_label}][{delayed}]overlay=x={x}:y={y}:enable='{enable}':eof_action=pass[{out}]"
+            program_label = _overlay_span(
+                graph, program_label, prepared, start_frame, end_frame, fps, x=x, y=y
             )
-            program_label = out
 
     global_lut = None
     if project.grade and project.grade.lut:
@@ -365,7 +477,10 @@ def compile_timeline(
     font_path = find_font(project.font)
     fontsdir = str(font_path.parent) if font_path else None
 
-    titles_path = write_titles_ass(timeline, work_dir / "titles.ass", project)
+    if materialize_sidecars:
+        titles_path = write_titles_ass(timeline, work_dir / "titles.ass", project)
+    else:
+        titles_path = work_dir / "titles.ass" if collect_title_cues(timeline) else None
     if burn_text and titles_path is not None:
         titled = graph.label("tt")
         ass_opts = f"ass=filename={quote_filter_path(titles_path)}"
@@ -374,36 +489,28 @@ def compile_timeline(
         graph.add(f"[{program_label}]{ass_opts}[{titled}]")
         program_label = titled
 
-    if burn_text and project.subtitles and project.subtitles.burn_in:
+    sub_path = None
+    if project.subtitles and project.subtitles.burn_in:
         sub_src = resolve_asset(timeline.project_dir, project.subtitles.src)
         cues = shift_cues(load_cues(sub_src), project.subtitles.offset)
-        sub_path = write_ass(
-            cues,
-            work_dir / "subtitles.ass",
-            width=width,
-            height=height,
-            style=project.subtitles.style,
-            font_path=find_font(project.subtitles.style.font or project.font),
-        )
-        burned = graph.label("sb")
-        ass_opts = f"ass=filename={quote_filter_path(sub_path)}"
-        sub_font = find_font(project.subtitles.style.font or project.font)
-        if sub_font:
-            ass_opts += f":fontsdir={quote_filter_path(str(sub_font.parent))}"
-        graph.add(f"[{program_label}]{ass_opts}[{burned}]")
-        program_label = burned
-    elif project.subtitles and project.subtitles.burn_in:
-        # Keep a styled ASS sidecar so a later look pass can burn clean type.
-        sub_src = resolve_asset(timeline.project_dir, project.subtitles.src)
-        cues = shift_cues(load_cues(sub_src), project.subtitles.offset)
-        write_ass(
-            cues,
-            work_dir / "subtitles.ass",
-            width=width,
-            height=height,
-            style=project.subtitles.style,
-            font_path=find_font(project.subtitles.style.font or project.font),
-        )
+        sub_path = work_dir / "subtitles.ass"
+        if materialize_sidecars:
+            write_ass(
+                cues,
+                sub_path,
+                width=width,
+                height=height,
+                style=project.subtitles.style,
+                font_path=find_font(project.subtitles.style.font or project.font),
+            )
+        if burn_text:
+            burned = graph.label("sb")
+            ass_opts = f"ass=filename={quote_filter_path(sub_path)}"
+            sub_font = find_font(project.subtitles.style.font or project.font)
+            if sub_font:
+                ass_opts += f":fontsdir={quote_filter_path(str(sub_font.parent))}"
+            graph.add(f"[{program_label}]{ass_opts}[{burned}]")
+            program_label = burned
 
     video_out = "vout"
     graph.add(f"[{program_label}]format=yuv420p[{video_out}]")
@@ -412,6 +519,8 @@ def compile_timeline(
     for track in timeline.tracks_of("audio"):
         for item in track.clips:
             if item.clip.type != "audio" or not item.clip.src:
+                continue
+            if not item.intersects_project(timeline.duration):
                 continue
             path = resolve_asset(timeline.project_dir, item.clip.src)
             index = add_file_input(path)
@@ -461,18 +570,20 @@ def compile_timeline(
         "-movflags",
         "+faststart",
         "-t",
-        f"{timeline.duration:.4f}",
+        f"{program_duration:.6f}",
         str(output),
     ]
     compiled = CompiledGraph(
         args=args,
         filter_complex=filter_complex,
-        duration=timeline.duration,
+        duration=program_duration,
         width=width,
         height=height,
         fps=fps,
         work_dir=work_dir,
         inputs=inputs,
+        titles_ass=titles_path,
+        subtitles_ass=sub_path,
     )
     compiled.command = format_command(args)
     return compiled
@@ -521,7 +632,31 @@ def _measure_loudnorm(compiled: CompiledGraph) -> dict[str, str] | None:
         "-",
     ]
     result = run_command(measure_args, check=False)
+    if result.returncode != 0:
+        raise RenderError((result.stderr or "").strip() or "FFmpeg loudness measurement failed")
     return parse_loudnorm_stats(result.stderr or "")
+
+
+def _declared_inputs(project_path: Path, timeline: Timeline) -> list[Path]:
+    paths = [project_path]
+    project = timeline.project
+    for item in timeline.all_clips():
+        clip = item.clip
+        if clip.src:
+            paths.append(resolve_asset(timeline.project_dir, clip.src))
+        if clip.grade and clip.grade.lut:
+            paths.append(resolve_asset(timeline.project_dir, clip.grade.lut))
+        if clip.style and clip.style.font:
+            paths.append(Path(clip.style.font))
+    if project.grade and project.grade.lut:
+        paths.append(resolve_asset(timeline.project_dir, project.grade.lut))
+    if project.subtitles:
+        paths.append(resolve_asset(timeline.project_dir, project.subtitles.src))
+        if project.subtitles.style.font:
+            paths.append(Path(project.subtitles.style.font))
+    if project.font:
+        paths.append(Path(project.font))
+    return paths
 
 
 def render_project(
@@ -535,7 +670,7 @@ def render_project(
 ) -> CompiledGraph:
     from framekit.looks.engine import normalize_look
     from framekit.models import WeatherSpec
-    from framekit.post import burn_text_overlays, needs_post, process_video
+    from framekit.post import _process_video_into, burn_text_overlays, needs_post
 
     path = Path(project_path)
     project, timeline = validate_project_file(path, require_assets=True)
@@ -544,77 +679,97 @@ def render_project(
     if weather is not None:
         project.weather = weather if isinstance(weather, WeatherSpec) else WeatherSpec.model_validate(weather)
     output_path = Path(output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    work_dir = output_path.parent / ".framekit-work" / output_path.stem
-    work_dir.mkdir(parents=True, exist_ok=True)
+    declared_inputs = _declared_inputs(path, timeline)
     post = needs_post(project.look, project.weather)
-    compose_output = work_dir / "compose.mp4" if post else output_path
-    compiled = compile_timeline(
-        timeline,
-        output=compose_output,
-        preview=preview,
-        work_dir=work_dir,
-        burn_text=not post,
-    )
-
     use_two_pass = project.audio.normalize and project.audio.two_pass and not preview
-    if use_two_pass:
-        measured_graph = compile_timeline(
-            timeline,
-            output=compose_output,
-            preview=preview,
-            work_dir=work_dir,
-            loudnorm_suffix=loudnorm_measure_suffix(),
-            burn_text=not post,
-        )
-        stats = _measure_loudnorm(measured_graph)
-        if stats:
-            compiled = compile_timeline(
-                timeline,
-                output=compose_output,
-                preview=preview,
-                work_dir=work_dir,
-                loudnorm_suffix=loudnorm_apply_suffix(stats, project.audio),
-                burn_text=not post,
-            )
 
     if dry_run:
+        _check_output_target(output_path, declared_inputs)
+        # Plan only: duration probing and subtitle reads are allowed, but never
+        # create directories or sidecars, measure loudness, render, or run post.
+        work_dir = output_path.parent / f".framekit-plan-{uuid4().hex}"
+        planned_output = work_dir / ("compose.mp4" if post else f"result{output_path.suffix}")
+        compiled = compile_timeline(
+            timeline,
+            output=planned_output,
+            preview=preview,
+            work_dir=work_dir,
+            burn_text=not post,
+            materialize_sidecars=False,
+        )
+        compiled.command = (
+            "# Plan only: temporary paths and sidecars have not been created.\n"
+            + compiled.command
+            + f"\n# Publish completed output to {str(output_path)!r}."
+        )
+        if use_two_pass:
+            compiled.command += "\n# Two-pass loudness measurement deferred; measured values not available."
         if post:
             compiled.command += (
-                f"\n# CPU look/weather pass: look={project.look or 'none'} "
+                f"\n# CPU look/weather and text overlay pass deferred: look={project.look or 'none'} "
                 f"rain={getattr(project.weather, 'rain_amount', 0)} "
                 f"wetness={getattr(project.weather, 'wetness', 0)}"
             )
         return compiled
 
-    result = run_command(compiled.args, check=False)
-    if result.returncode != 0:
-        raise RenderError(result.stderr.strip() or "FFmpeg render failed")
-    if not compose_output.exists() or compose_output.stat().st_size == 0:
-        raise RenderError(f"Render produced no output: {compose_output}")
-
-    if post:
-        looked = work_dir / "look.mp4"
-        process_video(
-            compose_output,
-            looked,
-            look=project.look,
-            weather=project.weather,
+    # Use the same stage and source-protection rules as direct video looks.
+    with staged_delivery(output_path, declared_inputs) as (work_dir, final_stage):
+        compose_output = work_dir / "compose.mp4" if post else final_stage
+        compiled = compile_timeline(
+            timeline,
+            output=compose_output,
             preview=preview,
+            work_dir=work_dir,
+            burn_text=not post,
         )
-        titles_ass = work_dir / "titles.ass"
-        subs_ass = work_dir / "subtitles.ass"
-        font_path = find_font(project.font)
-        burn_text_overlays(
-            looked,
-            output_path,
-            titles_ass=titles_ass if titles_ass.exists() else None,
-            subtitles_ass=subs_ass if subs_ass.exists() else None,
-            fontsdir=font_path.parent if font_path else None,
-        )
-    if not output_path.exists() or output_path.stat().st_size == 0:
-        raise RenderError(f"Render produced no output: {output_path}")
+
+        if use_two_pass:
+            # The first compile materialized this run's title/subtitle files.
+            # Keep those same paths and contents for both audio passes.
+            measured_graph = compile_timeline(
+                timeline,
+                output=compose_output,
+                preview=preview,
+                work_dir=work_dir,
+                loudnorm_suffix=loudnorm_measure_suffix(),
+                burn_text=not post,
+                materialize_sidecars=False,
+            )
+            stats = _measure_loudnorm(measured_graph)
+            if stats:
+                compiled = compile_timeline(
+                    timeline,
+                    output=compose_output,
+                    preview=preview,
+                    work_dir=work_dir,
+                    loudnorm_suffix=loudnorm_apply_suffix(stats, project.audio),
+                    burn_text=not post,
+                    materialize_sidecars=False,
+                )
+
+        result = run_command(compiled.args, check=False)
+        if result.returncode != 0:
+            raise RenderError((result.stderr or "").strip() or "FFmpeg render failed")
+        _require_output(compose_output)
+
+        if post:
+            looked = work_dir / "look.mp4"
+            _process_video_into(
+                compose_output,
+                looked,
+                look=project.look,
+                weather=project.weather,
+                preview=preview,
+            )
+            _require_output(looked)
+            font_path = find_font(project.font)
+            burn_text_overlays(
+                looked,
+                final_stage,
+                titles_ass=compiled.titles_ass,
+                subtitles_ass=compiled.subtitles_ass,
+                fontsdir=font_path.parent if font_path else None,
+            )
     return compiled
 
 

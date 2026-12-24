@@ -135,8 +135,11 @@ def quantize_palette(rgb: np.ndarray, palette: np.ndarray) -> np.ndarray:
     step = 65536
     for start in range(0, pixels.shape[0], step):
         chunk = pixels[start : start + step]
-        delta = chunk[:, None, :] - colors[None, :, :]
-        dist = np.sum(delta * delta, axis=2)
+        # Promote the bounded chunk before squaring: 255 ** 2 does not fit int16.
+        # RGB's maximum squared distance (3 * 255 ** 2) fits int32.
+        delta = chunk[:, None, :].astype(np.int32) - colors[None, :, :]
+        np.square(delta, out=delta)
+        dist = np.sum(delta, axis=2, dtype=np.int32)
         out[start : start + step] = palette[np.argmin(dist, axis=1)]
     return out.reshape(rgb.shape)
 

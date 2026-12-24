@@ -9,6 +9,9 @@ from framekit.errors import AssetError, CompileError
 from framekit.ffmpeg import probe_duration
 from framekit.models import Clip, Project, Track
 
+VISUAL_CLIP_TYPES = {"video", "image", "color"}
+_TIME_EPSILON = 1e-8
+
 
 @dataclass
 class ResolvedClip:
@@ -22,6 +25,21 @@ class ResolvedClip:
     @property
     def end(self) -> float:
         return self.start + self.duration
+
+    @property
+    def effective_start(self) -> float:
+        """Program time after the audio sync shift; nominal placement stays unchanged."""
+        if self.track_type == "audio" and self.clip.type == "audio":
+            return self.start + self.clip.offset
+        return self.start
+
+    @property
+    def effective_end(self) -> float:
+        return self.effective_start + self.duration
+
+    def intersects_project(self, duration: float) -> bool:
+        """Whether any of the shifted clip lies within the half-open program interval."""
+        return self.effective_end > 0.0 and self.effective_start < duration
 
     @property
     def transition_duration(self) -> float:
@@ -38,9 +56,8 @@ class ResolvedTrack:
 
     @property
     def end(self) -> float:
-        if not self.clips:
-            return 0.0
-        return max(item.end for item in self.clips)
+        # Audio offsets change the audible extent, not the sequential placement cursor.
+        return max(0.0, max((item.effective_end for item in self.clips), default=0.0))
 
 
 @dataclass
@@ -108,7 +125,15 @@ def _place_track(
         elif previous is None:
             start = 0.0
         else:
-            start = previous.end - previous.transition_duration
+            overlap = previous.transition_duration
+            if (
+                track.type == "video" and previous.clip.type in VISUAL_CLIP_TYPES
+                and clip.type in VISUAL_CLIP_TYPES
+            ):
+                # Do not place a short incoming clip earlier than a legal fade
+                # can start. The compiler must use this exact resolved overlap.
+                overlap = min(overlap, max(0.0, duration - 0.04))
+            start = previous.end - overlap
         item = ResolvedClip(
             clip=clip,
             track_id=track.id,
@@ -136,6 +161,14 @@ def build_timeline(
 ) -> Timeline:
     root = Path(project_dir)
     tracks = [_place_track(track, root, probe_media) for track in project.tracks]
+    for track in tracks:
+        if track.track.type == "video":
+            for item in track.clips:
+                if item.clip.type not in VISUAL_CLIP_TYPES | {"title", "lower_third"}:
+                    raise CompileError(
+                        f"Unsupported clip type {item.clip.type!r} on video track {item.track_id!r}"
+                    )
+            sequential_xfade_plan([item for item in track.clips if item.clip.type in VISUAL_CLIP_TYPES])
     computed = max((track.end for track in tracks), default=0.0)
     duration = project.duration if project.duration is not None else computed
     if duration <= 0:
@@ -173,17 +206,27 @@ def validate_assets(timeline: Timeline) -> None:
 
 
 def sequential_xfade_plan(clips: list[ResolvedClip]) -> list[tuple[ResolvedClip, float]]:
-    """Return clips paired with the outgoing xfade duration used after each clip."""
+    """Use the actual overlap; reject placement that cannot form an ordered two-clip fade."""
     plan: list[tuple[ResolvedClip, float]] = []
     for index, item in enumerate(clips):
         fade = 0.0
         if index < len(clips) - 1:
             nxt = clips[index + 1]
+            name = nxt.clip.id or nxt.clip.src or nxt.clip.type
+            if nxt.start < item.start - _TIME_EPSILON:
+                raise CompileError(f"Visual clip {name!r} in track {nxt.track_id!r} starts out of order")
             overlap = item.end - nxt.start
-            requested = item.transition_duration
-            if requested > 0 and overlap > 0.01:
-                fade = min(requested, overlap, item.duration - 0.04, nxt.duration - 0.04)
-            elif requested > 0 and abs(overlap) <= 0.01:
-                fade = min(requested, item.duration - 0.04, nxt.duration - 0.04)
-        plan.append((item, max(0.0, fade)))
+            if overlap > _TIME_EPSILON:
+                allowed = max(0.0, min(item.transition_duration, nxt.duration - 0.04))
+                if allowed <= _TIME_EPSILON or overlap > allowed + _TIME_EPSILON:
+                    raise CompileError(
+                        f"Visual clip {name!r} in track {nxt.track_id!r} overlaps by "
+                        f"{overlap:.4f}s without a matching xfade (maximum {allowed:.4f}s)"
+                    )
+                if index > 0 and nxt.start < clips[index - 1].end - _TIME_EPSILON:
+                    raise CompileError(f"Three-way visual overlap in track {nxt.track_id!r} is unsupported")
+                fade = overlap
+            # A positive gap or exact contact always wins over transition_out:
+            # explicit starts must never be shortened by a synthetic fade.
+        plan.append((item, fade))
     return plan

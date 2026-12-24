@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from html import unescape
 from pathlib import Path
 
 from framekit.errors import AssetError
@@ -14,6 +15,12 @@ _TS_SRT = re.compile(
     r"(?P<h>\d{1,2}):(?P<m>\d{2}):(?P<s>\d{2})[,.](?P<ms>\d{1,3})"
 )
 _CUE_SPLIT = re.compile(r"\n\s*\n", re.MULTILINE)
+_TS_VTT = re.compile(r"(?:(?P<h>[0-9]{2,}):)?(?P<m>[0-5][0-9]):(?P<s>[0-5][0-9])\.(?P<ms>[0-9]{3})")
+_VTT_HEADER = re.compile(r"WEBVTT(?:[ \t][^\r\n]*)?")
+_VTT_TIMING = re.compile(
+    r"(?P<start>[^ \t]+)[ \t]+-->[ \t]+(?P<end>[^ \t]+)(?:[ \t]+[^ \t:]+:[^ \t]+)*[ \t]*"
+)
+_VTT_NON_CUE = re.compile(r"NOTE(?:[ \t].*)?|(?:STYLE|REGION)[ \t]*")
 
 
 @dataclass
@@ -47,11 +54,84 @@ def format_ass_time(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
+def _parse_vtt_timestamp(value: str) -> float:
+    match = _TS_VTT.fullmatch(value)
+    if not match:
+        raise AssetError("Invalid WebVTT timestamp")
+    try:
+        hours = int(match.group("h") or "0")
+        minutes = int(match.group("m"))
+        seconds = int(match.group("s"))
+        millis = int(match.group("ms"))
+        return hours * 3600 + minutes * 60 + seconds + millis / 1000.0
+    except (ValueError, OverflowError) as exc:
+        raise AssetError("WebVTT timestamp is too large") from exc
+
+
+def parse_vtt(text: str) -> list[Cue]:
+    """Import WebVTT timing/text, not the browser's layout and styling model."""
+    body = text.removeprefix("\ufeff").replace("\x00", "\ufffd")
+    body = body.replace("\r\n", "\n").replace("\r", "\n")
+    header, _, tail = body.partition("\n")
+    if not _VTT_HEADER.fullmatch(header):
+        raise AssetError("Invalid WebVTT header")
+    if not tail.strip("\n"):
+        return []
+    if not tail.startswith("\n"):
+        # RFC 8216 maps cue times to the media clock; never guess that offset.
+        if any(line.startswith("X-TIMESTAMP-MAP=") for line in tail.partition("\n\n")[0].split("\n")):
+            raise AssetError("WebVTT HLS timestamp maps are unsupported")
+        raise AssetError("WebVTT header must be followed by an empty line")
+
+    cues: list[Cue] = []
+    seen_ids: set[str] = set()
+    previous_start = 0.0
+    for block_number, block in enumerate(re.split(r"\n{2,}", tail.strip("\n")), 1):
+        lines = block.split("\n")
+        # Timing has priority over keywords: a cue ID can itself be NOTE, STYLE or REGION.
+        if "-->" in lines[0]:
+            timing_index = 0
+        elif len(lines) > 1 and "-->" in lines[1]:
+            timing_index = 1
+        elif _VTT_NON_CUE.fullmatch(lines[0]):
+            if "-->" in block:
+                raise AssetError(f"Unexpected WebVTT timing in metadata block {block_number}")
+            continue
+        else:
+            raise AssetError(f"Missing WebVTT cue timing in block {block_number}")
+        if timing_index == 1:
+            identifier = lines[0]
+            if identifier in seen_ids:
+                raise AssetError(f"Duplicate WebVTT cue identifier in block {block_number}")
+            seen_ids.add(identifier)
+
+        timing = lines[timing_index]
+        match = _VTT_TIMING.fullmatch(timing)
+        if match is None or timing.count("-->") != 1:
+            raise AssetError(f"Invalid WebVTT cue timing in block {block_number}")
+        start = _parse_vtt_timestamp(match.group("start"))
+        end = _parse_vtt_timestamp(match.group("end"))
+        if end <= start or start < previous_start:
+            raise AssetError(f"Invalid WebVTT cue time order in block {block_number}")
+        previous_start = start
+        payload = "\n".join(lines[timing_index + 1:])
+        if "-->" in payload:
+            raise AssetError(f"Unexpected WebVTT cue timing in payload of block {block_number}")
+        # Strip tags before decoding character references exactly once. Literal
+        # escaped angle brackets must remain text, not be treated as markup.
+        payload = unescape(re.sub(r"<[^>]+>", "", payload))
+        payload = payload.replace("\r\n", "\n").replace("\r", "\n")
+        if payload:
+            cues.append(Cue(start, end, payload))
+    return cues
+
+
 def parse_srt(text: str) -> list[Cue]:
     cues: list[Cue] = []
     body = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if body.startswith("WEBVTT"):
-        body = body.split("\n", 1)[-1]
+    header, _, tail = body.removeprefix("\ufeff").partition("\n")
+    if _VTT_HEADER.fullmatch(header) and (not tail or tail.startswith(("\n", "X-TIMESTAMP-MAP="))):
+        return parse_vtt(text)
     for block in _CUE_SPLIT.split(body):
         lines = [line for line in block.split("\n") if line.strip() != ""]
         if not lines:
@@ -127,7 +207,9 @@ def load_cues(path: str | Path) -> list[Cue]:
     suffix = file_path.suffix.lower()
     if suffix == ".ass":
         return parse_ass_events(text)
-    if suffix in {".srt", ".vtt"}:
+    if suffix == ".vtt":
+        return parse_vtt(text)
+    if suffix == ".srt":
         return parse_srt(text)
     raise AssetError(f"Unsupported subtitle format: {file_path.suffix}")
 

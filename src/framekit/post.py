@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import subprocess
+import tempfile
+from contextlib import suppress
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from framekit.errors import RenderError
-from framekit.ffmpeg import ffprobe_json, probe_duration, run_command, which_ffmpeg
+from framekit.delivery import require_output, staged_delivery
+from framekit.errors import ProbeError, RenderError
+from framekit.ffmpeg import ffprobe_json, run_command, which_ffmpeg
 from framekit.looks.engine import LOOK_NAMES, LookContext, apply_look, normalize_look
 from framekit.models import WeatherSpec
 from framekit.probe import probe_media
@@ -87,13 +91,29 @@ def process_image(
     return dest_path
 
 
-def _video_size(path: Path) -> tuple[int, int, float]:
-    report = probe_media(path)
-    video = next((stream for stream in report["streams"] if stream["codec_type"] == "video"), None)
-    if video is None or not video.get("width") or not video.get("height"):
-        raise RenderError(f"No video stream in {path}")
+def _select_video(report: dict, path: Path) -> dict:
+    video = next(
+        (stream for stream in report["streams"]
+         if stream["codec_type"] == "video" and not stream.get("attached_pic")),
+        None,
+    )
+    if video is None:
+        raise RenderError(f"No moving video stream in {path}")
+    return video
+
+
+def _video_size_from_stream(video: dict, path: Path) -> tuple[int, int, float]:
+    if not video.get("width") or not video.get("height"):
+        raise RenderError(f"No video dimensions in {path}")
+    width, height = int(video["width"]), int(video["height"])
     fps = float(video.get("fps") or 30.0)
-    return int(video["width"]), int(video["height"]), fps
+    if width <= 0 or height <= 0 or not np.isfinite(fps) or fps <= 0:
+        raise RenderError(f"Invalid video dimensions or frame rate in {path}")
+    return width, height, fps
+
+
+def _video_size(path: Path) -> tuple[int, int, float]:
+    return _video_size_from_stream(_select_video(probe_media(path, video_details=True), path), path)
 
 
 def _has_audio(path: Path) -> bool:
@@ -101,40 +121,118 @@ def _has_audio(path: Path) -> bool:
     return any(stream.get("codec_type") == "audio" for stream in info.get("streams") or [])
 
 
-def process_video(
-    src: str | Path,
-    dest: str | Path,
+def _read_frame(pipe: BinaryIO, size: int) -> bytes | None:
+    """Read one whole raw RGB frame; only an empty read at a boundary is EOF."""
+    first = pipe.read(size)
+    if not first:
+        return None
+    if len(first) == size:
+        return first
+    chunks = bytearray(first)
+    while len(chunks) < size:
+        chunk = pipe.read(size - len(chunks))
+        if not chunk:
+            raise RenderError(f"Truncated raw video frame ({len(chunks)}/{size} bytes)")
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
+def _log_tail(log: BinaryIO, limit: int = 16384) -> str:
+    """Return bounded diagnostics after a child exits, without a stderr pipe."""
+    try:
+        end = log.seek(0, 2)
+        log.seek(max(0, end - limit))
+        return log.read(limit).decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+
+
+def _abort_children(*processes: subprocess.Popen[bytes] | None) -> int:
+    """Stop and reap every started child, even if its peer failed to spawn."""
+    children = [proc for proc in processes if proc is not None]
+    # Stop both children before closing a buffered writer; flushing pending
+    # bytes to a child that ignores termination could otherwise block cleanup.
+    for proc in children:
+        with suppress(OSError):
+            if proc.poll() is None:
+                proc.terminate()
+    unreaped = 0
+    for proc in children:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            with suppress(OSError):
+                proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                unreaped += 1
+        except OSError:
+            unreaped += 1
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            with suppress(OSError, ValueError):
+                if pipe is proc.stdin and proc.poll() is None:
+                    # In the exceptional unreaped case, do not flush a
+                    # BufferedWriter into a potentially live blocked process.
+                    _close_pipe(getattr(pipe, "raw", None))
+                _close_pipe(pipe)
+    return unreaped
+
+
+def _process_video_into(
+    source: Path,
+    dest_path: Path,
     *,
-    look: str | None = None,
-    weather: WeatherSpec | None = None,
-    preview: bool = False,
+    look: str | None,
+    weather: WeatherSpec | None,
+    preview: bool,
     seed: int = 17,
 ) -> Path:
-    source = Path(src)
-    dest_path = Path(dest)
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    width, height, fps = _video_size(source)
-    duration = probe_duration(source)
+    """Single raw-frame path. Caller owns the isolated destination stage."""
+    # Finish all metadata queries before either streaming process starts.
+    report = probe_media(source, video_details=True)
+    video = _select_video(report, source)
+    index = video.get("index")
+    if not isinstance(index, int) or index < 0:
+        raise RenderError(f"Missing video stream index in {source}")
+    if video.get("display_transform"):
+        raise RenderError(
+            f"Unsupported video display transform in {source}; "
+            "normalize orientation into the pixels before applying a video look"
+        )
+    width, height, fps = _video_size_from_stream(video, source)
+    duration = report.get("duration")
+    if duration is None:
+        duration = next(
+            (stream["duration"] for stream in report["streams"] if stream.get("duration") is not None),
+            None,
+        )
+    if duration is None or not np.isfinite(duration) or duration <= 0:
+        raise ProbeError(f"Could not determine a positive duration for {source}")
+    has_audio = any(stream.get("codec_type") == "audio" for stream in report["streams"])
     frame_bytes = width * height * 3
     ffmpeg = which_ffmpeg()
 
-    decoder = subprocess.Popen(
-        [
-            ffmpeg,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            str(source),
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    decode_args = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        # The selected stream and raster must match the metadata used to
+        # split the headerless rawvideo pipe into frames.
+        "-noautorotate",
+        "-i",
+        str(source),
+        "-map",
+        f"0:{index}",
+        "-s",
+        f"{width}x{height}",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-",
+    ]
     encode_args = [
         ffmpeg,
         "-y",
@@ -152,7 +250,7 @@ def process_video(
         "-i",
         "-",
     ]
-    if _has_audio(source):
+    if has_audio:
         encode_args.extend(["-i", str(source), "-map", "0:v", "-map", "1:a", "-c:a", "copy"])
     encode_args.extend(
         [
@@ -169,50 +267,90 @@ def process_video(
             str(dest_path),
         ]
     )
-    encoder = subprocess.Popen(encode_args, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-    assert decoder.stdout is not None
-    assert encoder.stdin is not None
 
+    # Redirect diagnostics to files owned by the stage so verbose errors
+    # cannot fill an unread stderr pipe while video is streaming.
+    decoder: subprocess.Popen[bytes] | None = None
+    encoder: subprocess.Popen[bytes] | None = None
     frame_index = 0
-    try:
-        while True:
-            buf = decoder.stdout.read(frame_bytes)
-            if not buf or len(buf) < frame_bytes:
-                break
-            rgb = np.frombuffer(buf, dtype=np.uint8).reshape((height, width, 3)).copy()
-            time = frame_index / max(fps, 1e-3)
-            processed = process_frame(
-                rgb,
-                look=look,
-                weather=weather,
-                look_ctx=LookContext(frame_index=frame_index, time=time, seed=seed, preview=preview),
-                weather_ctx=WeatherContext(
-                    frame_index=frame_index,
-                    time=time,
-                    duration=duration,
-                    seed=seed + 11,
-                ),
-            )
-            encoder.stdin.write(processed.tobytes())
-            frame_index += 1
-    finally:
-        # Close encoder stdin first so FFmpeg can finish; reading stderr before
-        # that deadlocks because the encoder is still waiting for more frames.
-        _close_pipe(encoder.stdin)
-        _close_pipe(decoder.stdout)
-        decoder_err = decoder.stderr.read() if decoder.stderr else b""
-        encoder_err = encoder.stderr.read() if encoder.stderr else b""
-        _finish_process(decoder)
-        _finish_process(encoder)
+    with (
+        tempfile.TemporaryFile(mode="w+b", dir=dest_path.parent) as decoder_log,
+        tempfile.TemporaryFile(mode="w+b", dir=dest_path.parent) as encoder_log,
+    ):
+        try:
+            decoder = subprocess.Popen(decode_args, stdout=subprocess.PIPE, stderr=decoder_log)
+            encoder = subprocess.Popen(encode_args, stdin=subprocess.PIPE, stderr=encoder_log)
+            if decoder.stdout is None or encoder.stdin is None:
+                raise RenderError("Could not open look/weather frame pipes")
 
-    if decoder.returncode not in (0, None) and frame_index == 0:
-        err = decoder_err.decode("utf-8", "replace")
-        raise RenderError(err or f"Failed to decode {source}")
-    if encoder.returncode != 0:
-        err = encoder_err.decode("utf-8", "replace")
-        raise RenderError(err or "Look/weather encode failed")
-    if frame_index == 0 or not dest_path.exists():
-        raise RenderError(f"Look/weather pass produced no frames for {source}")
+            while True:
+                buf = _read_frame(decoder.stdout, frame_bytes)
+                if buf is None:
+                    break
+                rgb = np.frombuffer(buf, dtype=np.uint8).reshape((height, width, 3)).copy()
+                time = frame_index / max(fps, 1e-3)
+                processed = process_frame(
+                    rgb,
+                    look=look,
+                    weather=weather,
+                    look_ctx=LookContext(frame_index=frame_index, time=time, seed=seed, preview=preview),
+                    weather_ctx=WeatherContext(
+                        frame_index=frame_index,
+                        time=time,
+                        duration=duration,
+                        seed=seed + 11,
+                    ),
+                )
+                if processed.shape != (height, width, 3) or processed.dtype != np.uint8:
+                    raise RenderError("Look/weather output is not one RGB24 frame")
+                if encoder.stdin.write(processed.tobytes()) != frame_bytes:
+                    raise RenderError("Incomplete write to look/weather encoder")
+                frame_index += 1
+
+            # Normal EOF: close the frame pipes, allow both children to finish,
+            # and require successful exits even if some frames were processed.
+            _close_pipe(encoder.stdin)
+            _close_pipe(decoder.stdout)
+            decoder_status = decoder.wait()
+            encoder_status = encoder.wait()
+            if decoder_status != 0:
+                detail = _log_tail(decoder_log)
+                raise RenderError(f"Look/weather decoder failed (exit {decoder_status}): {detail}")
+            if encoder_status != 0:
+                detail = _log_tail(encoder_log)
+                raise RenderError(f"Look/weather encoder failed (exit {encoder_status}): {detail}")
+            if frame_index == 0:
+                raise RenderError(f"Look/weather pass produced no frames for {source}")
+            require_output(dest_path)
+        except BaseException as exc:
+            unreaped = _abort_children(decoder, encoder)
+            if isinstance(exc, (OSError, ValueError)):
+                failure = RenderError(f"Look/weather frame processing failed: {exc}")
+                if unreaped:
+                    failure.add_note(f"Could not confirm exit of {unreaped} media child process(es)")
+                raise failure from exc
+            if unreaped:
+                exc.add_note(f"Could not confirm exit of {unreaped} media child process(es)")
+            raise
+    return dest_path
+
+
+def process_video(
+    src: str | Path,
+    dest: str | Path,
+    *,
+    look: str | None = None,
+    weather: WeatherSpec | None = None,
+    preview: bool = False,
+    seed: int = 17,
+) -> Path:
+    source, dest_path = Path(src), Path(dest)
+    # Direct video looks use the same destination protection as timeline
+    # rendering, while compose can call the core inside its existing stage.
+    with staged_delivery(dest_path, [source]) as (_, final_stage):
+        _process_video_into(
+            source, final_stage, look=look, weather=weather, preview=preview, seed=seed
+        )
     return dest_path
 
 

@@ -23,6 +23,45 @@ Each track has `id`, `type` (`video`, `overlay`, `text`, `audio`), and `clips`.
 
 Clips without `start` are placed sequentially. An outgoing `xfade` overlaps the next clip.
 
+On **video tracks**, time zero is the whole program's time zero, not the first
+clip's start. Explicit starts win: an initial or intermediate gap stays a gap.
+The canvas background is visible where no visual track occupies a frame, and
+later video tracks cover earlier tracks only during their occupied intervals.
+The background also fills the remaining program duration after the last clip.
+
+A missing start places the next visual clip after a cut or the outgoing
+xfade, limited by both clip lengths. With explicit starts, the transition
+uses the actual overlap (up to the requested fade and clip-length limit).
+Exact contact is a cut, not an implicit fade. Reverse ordering, overlapping
+clips without a matching transition, excess overlap, and three simultaneous
+clips within one video track are rejected instead of silently moving clips.
+
+Video start/end boundaries are rounded independently to the nearest output
+frame (including preview FPS); an interval that rounds to zero frames, or a
+fade that consumes a complete clip on that grid, is rejected. A computed
+program end is rounded to the nearest frame; an explicit hard `duration` is
+rounded down so it cannot intentionally add a frame beyond that limit, and
+a program with no output frames is rejected. The final video/command duration
+is the frame-grid duration (within half a frame of a computed end, and less
+than one frame shorter than a hard limit). This avoids an unintended last
+background frame and keeps cuts/gaps from accumulating fractional-frame
+shifts. The compiler uses this one encoded program duration for the audio
+mix, loudness measurement graph, and final output. The input timeline still
+retains its nominal edit times. Subtitle/title times use their existing text
+timestamp resolution and are sampled on the output frame clock.
+
+Overlay tracks use the same half-open frame intervals; empty regions do not
+paint the lower track. Continuous video cuts and fades are composed as one
+run, with adjacent cuts batched in one concat operation and gaps separating
+runs. When at least one frame remains after source trimming and resampling, a
+visual source shorter than its declared frame count is held on its last frame
+within that interval, rather than moving a later cut earlier. An empty trimmed
+source has no frame to hold. Completely off-program video/overlay spans
+under a hard duration are omitted from the render graph; declared assets
+are still validated. The compiler keeps FFmpeg xfade inputs at a common
+constant frame rate, raster, pixel format and time base
+([FFmpeg filter documentation](https://ffmpeg.org/ffmpeg-filters.html#xfade)).
+
 ### Visual clips
 
 | Field | Applies to | Notes |
@@ -49,6 +88,13 @@ Clips without `start` are placed sequentially. An outgoing `xfade` overlaps the 
 
 `x` / `y` are normalized crop centers. `zoom` is `>= 1`. Easing is `linear`, `ease-in-out`, or `cubic`. Optional `keyframes` use normalized `t` from 0 to 1.
 
+For a video with a moving cover-fit camera, the trimmed source is resampled
+to the output frame rate before the one-output-frame-per-input-frame zoompan
+operation. This preserves source-time playback when source and output FPS
+differ; frames may be duplicated or dropped on the frame grid, not sped up
+or slowed down. Image-loop and static-camera paths remain unchanged.
+See [FFmpeg zoompan](https://ffmpeg.org/ffmpeg-filters.html#zoompan).
+
 ### Text clips
 
 `title` and `lower_third` require `text`. Lower thirds may include `subtitle`. Styling lives in `style` (`font_size`, `color`, `outline`, `align`, `margin_v`, `fade`).
@@ -61,7 +107,32 @@ Clips without `start` are placed sequentially. An outgoing `xfade` overlaps the 
 | `volume` | `1.0` | Linear gain |
 | `fade_in` / `fade_out` | `0` | Seconds |
 | `duck` | true for `bgm` | Sidechain compress against `voice` |
-| `offset` | `0` | Extra sync shift in seconds |
+| `offset` | `0` | Signed sync shift in seconds (positive = later, negative = earlier) |
+
+For audio clips on audio tracks, the effective placement is `start + offset`,
+with the same clip duration. Omitted starts still follow nominal sequential
+placement; shifting one clip does not shift the next. Automatic project duration
+uses the shifted end, while an explicit `project.duration` is a hard limit.
+As described under time placement, the encoded program duration is quantized
+once to the output frame grid: the computed end can shorten or extend by up to
+half a frame, and a hard limit rounds down. The same duration governs audio
+inclusion, mixing and the render command.
+Clips entirely before time zero or starting at/after that limit do not enter the
+mix; if none remain, the output audio is silent. If every clip ends at or before
+zero and no other track defines a positive duration, set `project.duration`.
+
+A negative effective start discards the corresponding leading source samples
+*after* source in-point trimming and clip-local fades, preserving their original
+phase. It never restarts the source at zero or invents missing content. The
+compiler keeps the existing positive-delay rounding to the nearest millisecond
+(Python round, ties to even) and rounds the negative crop to a sample at the mix
+sample rate. These are timing resolutions, not a guarantee of bit-exact output
+through AAC encoding. Asset validation still checks all declared sources.
+
+FFmpeg references: [adelay](https://ffmpeg.org/ffmpeg-filters.html#adelay),
+[atrim](https://ffmpeg.org/ffmpeg-filters.html#atrim),
+[apad](https://ffmpeg.org/ffmpeg-filters.html#apad), and
+[asetpts](https://ffmpeg.org/ffmpeg-filters.html#setpts_002c-asetpts).
 
 ## Global blocks
 
@@ -72,6 +143,29 @@ Clips without `start` are placed sequentially. An outgoing `xfade` overlaps the 
 ```
 
 Subtitle sources may be `.srt`, `.vtt`, or `.ass`.
+
+WebVTT import follows the [WebVTT file and timing syntax](https://www.w3.org/TR/webvtt/)
+for caption timing: `MM:SS.mmm` or `HH:MM:SS.mmm` (two or more hour digits),
+including tab-separated cue settings, optional cue IDs, and overlapping cues
+in start-time order. Timing lines take precedence over NOTE, STYLE, and REGION
+keywords (which can also be cue IDs); untimed metadata/comment blocks are
+skipped. Invalid timings, duplicate IDs and reversed/out-of-order cues are
+rejected. UTF-8 BOM and CR, LF or CRLF line endings are accepted; only empty
+lines delimit blocks, and nonempty whitespace lines in captions are retained.
+Empty caption payloads are omitted.
+
+WebVTT is imported as timed text for framekit's ASS restyling, not a complete
+browser parser/conformance checker. Cue positioning, CSS, regions, voice/ruby
+markup and inline timing are not interpreted. Inline tags are stripped, then
+HTML character references are decoded once (for example, `&lt;i&gt;` becomes
+literal `<i>` text). The original SRT timing and tag-stripping behavior is
+unchanged. HLS segmented subtitle playback is unsupported; an
+[`X-TIMESTAMP-MAP` header](https://www.rfc-editor.org/rfc/rfc8216#section-3.5)
+is rejected rather than assuming a media-clock offset. The existing ASS
+exporter's centisecond rounding and literal brace/backslash escaping limits
+remain separate from this import change.
+
+Run the WebVTT regression tests and ASS timing checks as part of release QA.
 
 ## CLI
 

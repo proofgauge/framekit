@@ -28,6 +28,13 @@ framekit render recipe.yaml --look cinema -o out.mp4
 
 Palettes are original numeric studies of material families. framekit does not ship scanned masterworks, pickle caches, or third-party style scripts.
 
+These are procedural post-processing looks, not recreations of historical
+painting or printing methods. The input's lighting, perspective, layout, and
+subject shape remain decisive. Color quantization uses squared RGB distance,
+not a perceptual or pigment model. Preview/contact-sheet images are small
+drafts; inspect the full-resolution result before adopting a look. See the
+[reference observations and validation status](look-reference-notes.md).
+
 ## Recipe YAML
 
 ```yaml

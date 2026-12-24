@@ -1,8 +1,8 @@
 # framekit
 
-CPU-only, code-driven video production and photorealistic post-processing.
+CPU-only, code-driven video production and procedural image treatment.
 
-`framekit` compiles a JSON or YAML timeline into a reproducible FFmpeg graph, then optionally applies CPU art-history looks and atmospheric weather. It runs on ordinary Linux, macOS, and Windows machines with Python 3.11+ and FFmpeg. No GPU, Remotion, or paid runtime is required.
+`framekit` compiles a JSON or YAML timeline into a reproducible FFmpeg graph, then optionally applies CPU art-history-inspired looks and screen-space atmospheric effects. It targets ordinary Linux, macOS, and Windows machines with Python 3.11+ and FFmpeg; the automated CI tests run on Linux. No GPU, Remotion, or paid runtime is required.
 
 Brand: **proofgauge** · License: **MIT**
 
@@ -36,7 +36,50 @@ framekit look-sheet examples/assets/photo_a.png -o looks.png
 framekit render examples/looks_rain.yaml --look oil-baroque -o baroque-rain.mp4
 ```
 
-`--dry-run` prints the exact FFmpeg command, including the compiled `filter_complex`.
+`--dry-run` prints a **render plan**, including the compiled `filter_complex`.
+It can read assets and use ffprobe to determine duration, but does not create output
+directories, sidecars, or videos, run FFmpeg rendering/loudness measurement, or
+run the look/weather pass. Planned temporary paths vary between invocations;
+sidecars do not exist yet, and two-pass measured loudness values are not yet
+available. The printed command is informational rather than a standalone script.
+
+Each real `render` or `preview` stages its intermediate files in a unique temporary
+directory next to the requested output. Only files from that run supply its titles
+and subtitles; the audio measurement and application passes reuse those files.
+When all processing steps report success and the staged output is nonempty,
+it replaces the destination. Failures detected before successful replacement leave
+an existing delivery intact; temporary-directory cleanup may fail after replacement.
+The video look/weather pass additionally requires whole RGB frames, at least one
+processed frame, complete encoder writes, and successful exit of both streaming
+processes. A truncated frame, nonzero decoder/encoder exit, or processing failure
+prevents publication. Direct video `look` uses the same staged delivery and
+source protection. The destination must not refer to a declared input file, a
+symlink, or a directory.
+
+The video look explicitly decodes the first video stream other than attached
+cover art, at its probed raster. It does not silently select a larger secondary
+video. Non-identity or unknown display transforms are rejected before decoding;
+normalize such source orientation into the pixels first. Audio copying is
+unchanged. See [FFmpeg stream selection and autorotation](https://ffmpeg.org/ffmpeg.html).
+These are process and frame-integrity checks, not a guarantee of expected
+duration, original timestamps, intended alternate stream choice, or visual quality. A decoder
+that exits successfully but supplies fewer whole frames than expected is not
+detected by these checks. The video look still assigns a constant output rate
+from probed metadata; variable-rate input and exact audio/video synchronization
+require separate verification. Still-image, image-sequence and contact-sheet
+delivery behavior is not changed by the direct-video guard.
+
+The `render_project` return value records the compiled composition: its `work_dir`,
+`args`, `command`, and sidecar paths refer to the temporary stage removed on normal
+completion and cannot be replayed as-is. Use `compile_project` with an explicit
+work directory for persistent compilation artifacts; it materializes sidecar
+files as before, without executing the full render pipeline.
+
+The look sheet is a low-resolution draft. These post looks approximate certain color,
+contrast, contour, and texture effects; they do not reconstruct historical composition,
+lighting geometry, paint layers, or printmaking. Inspect full-resolution renders and
+see [the reference observations](docs/look-reference-notes.md) and the
+[visual quality review gate](docs/visual-quality-reference.md).
 
 ## Minimal project
 
@@ -94,12 +137,12 @@ framekit render hello.json -o hello.mp4
 - Grade controls: exposure, contrast, saturation, gamma, vignette, film grain, `.cube` LUTs
 - Built-in looks: `cinematic`, `warm_film`, `teal_orange`, `clean_photo`, `monochrome_noir`
 - Title cards and lower thirds via ASS / libass, including Japanese fonts
-- SRT / VTT / ASS import, timing shift, and burn-in
-- EBU R128 loudness (−14 LUFS default), BGM ducking, fades, sync offsets
+- SRT / VTT / ASS import, timing shift, and burn-in; see [subtitle format and restyling limits](docs/parameters.md#global-blocks) for WebVTT timed text, HLS, and ASS export
+- EBU R128 loudness (−14 LUFS default), BGM ducking, fades, sync offsets (signed offsets shift the existing source, including its fades; see [audio timing](docs/parameters.md#audio-clips))
 - Aspect presets: 16:9, 9:16, 1:1, 4:5
 - Fast low-resolution `preview` drafts
-- Offline HTML timeline and grade previewer: `src/framekit/web/previewer.html`
-- Art-history looks (`--look` / `look:`): baroque oil, church fresco/glass, sanguine, charcoal, ukiyo-e, and more
+- Offline HTML [nominal recipe timing and still/grade sketch](docs/previewer.md): `src/framekit/web/previewer.html` (not rendered playback or frame-level validation)
+- Procedural art-history-inspired post looks (`--look` / `look:`): baroque oil, church fresco/glass, sanguine, charcoal, ukiyo-e, and more
 - Atmospheric rain, wind, and wetness on CPU
 
 ## CLI
@@ -109,7 +152,7 @@ framekit render hello.json -o hello.mp4
 | `framekit validate project.json` | Schema, model, and asset checks |
 | `framekit preview project.json -o preview.mp4` | Low-res draft |
 | `framekit render project.json -o out.mp4` | Full CPU render |
-| `framekit render project.json --dry-run` | Print the FFmpeg command |
+| `framekit render project.json --dry-run` | Print the render plan without executing it |
 | `framekit probe out.mp4` | Duration, raster, streams |
 | `framekit presets` | Grade, looks, aspect, templates |
 | `framekit look clip.mp4 --look ukiyoe -o out.mp4` | Apply a look to video or stills |

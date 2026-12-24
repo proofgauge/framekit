@@ -61,13 +61,13 @@ def build_parser() -> argparse.ArgumentParser:
     render = sub.add_parser("render", help="Render a project JSON/YAML recipe to MP4")
     render.add_argument("project", type=Path)
     render.add_argument("-o", "--output", type=Path, default=Path("out.mp4"))
-    render.add_argument("--dry-run", action="store_true", help="Print the exact FFmpeg command")
+    render.add_argument("--dry-run", action="store_true", help="Print a plan without rendering or writing files")
     _add_look_weather_flags(render)
 
     preview = sub.add_parser("preview", help="Render a fast low-resolution draft")
     preview.add_argument("project", type=Path)
     preview.add_argument("-o", "--output", type=Path, default=Path("preview.mp4"))
-    preview.add_argument("--dry-run", action="store_true")
+    preview.add_argument("--dry-run", action="store_true", help="Print a plan without rendering or writing files")
     _add_look_weather_flags(preview)
 
     validate = sub.add_parser("validate", help="Validate project JSON/YAML, schema, and assets")

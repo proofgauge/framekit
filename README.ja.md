@@ -1,8 +1,8 @@
 # framekit
 
-CPU だけで動く、コード駆動の映像制作とフォトリアルなポスト処理ツールです。
+CPU だけで動く、コード駆動の映像制作と手続き的な画像処理ツールです。
 
-`framekit` は JSON / YAML のタイムラインを再現可能な FFmpeg グラフへコンパイルし、必要なら CPU だけで美術史ルックと天候パスをかけます。Python 3.11 以降と FFmpeg が入った一般的な Linux / macOS / Windows で動作します。GPU、Remotion、有償ランタイムは不要です。
+`framekit` は JSON / YAML のタイムラインを再現可能な FFmpeg グラフへコンパイルし、必要なら CPU だけで美術史に着想を得たルックと画面上の天候効果を適用します。Python 3.11 以降と FFmpeg が入った一般的な Linux / macOS / Windows を対象とし、自動CIはLinuxで実行します。GPU、Remotion、有償ランタイムは不要です。
 
 ブランド: **proofgauge** · ライセンス: **MIT**
 
@@ -36,7 +36,36 @@ framekit look-sheet examples/assets/photo_a.png -o looks.png
 framekit render examples/looks_rain.yaml --look oil-baroque -o baroque-rain.mp4
 ```
 
-`--dry-run` は、コンパイル済み `filter_complex` を含む実際の FFmpeg コマンドを表示します。
+`--dry-run` は、コンパイル済み `filter_complex` を含む**実行計画**を表示します。
+素材・字幕を読み、必要に応じて ffprobe で尺を確認しますが、出力先の作成、ASS ファイルの生成、
+FFmpeg レンダー・ラウドネス測定、ルック／天候処理は行いません。
+計画中の一時パスは実行ごとに変わります。ASS ファイルは未生成で、二段階ラウドネスの測定値も未確定です。
+表示されたコマンドはそのまま実行するスクリプトではありません。
+
+実際の `render` と `preview` は、指定した出力先の親フォルダ内に毎回固有の一時領域を作り、
+その回に生成したタイトル・字幕のみを使用します。ラウドネスの測定と適用でも同じ ASS を再利用します。
+各処理が成功を報告し空でない出力を確認した場合のみ、既存の納品ファイルを置き換えます。
+置き換えに成功する前に検出した失敗では既存の納品を保持しますが、置き換え後の一時領域の片付けに失敗することもあります。
+映像のルック／天候処理では、完全な RGB フレーム、1 フレーム以上の処理、エンコーダーへの全フレーム書込、
+両プロセスの正常終了も確認します。途中で切れたフレーム、異常終了、処理失敗は納品しません。
+映像に直接 `look` を実行する場合も同じ一時領域と入力保護を使用します。
+入力素材・プロジェクト自身やシンボリックリンク、フォルダへの出力は拒否します。
+
+映像ルックは添付カバー画像を除いた先頭の映像ストリームを、その取得解像度で明示的にデコードします。
+別の高解像度ストリームへ自動で切り替えません。恒等変換ではない、または判定不能な表示変換はデコード前に拒否します。
+その場合は映像素材の向きを画素に反映してからルックを適用してください。音声コピーの動作は従来どおりです。
+参考: [FFmpeg のストリーム選択と自動回転](https://ffmpeg.org/ffmpeg.html)。
+この確認は処理・フレームの完全性を対象とし、期待される尺、元の時刻情報、別ストリームの意図した選択や映像品質を保証するものではありません。
+デコーダーが期待より少ない完全フレームを出して正常終了する場合は検出できません。
+映像ルックは取得したメタデータをもとに一定フレームレートへ変換するため、可変フレームレート素材・厳密な映像音声同期は別途検証が必要です。
+静止画・連番画像・コンタクトシートの納品動作は今回変更していません。
+
+`render_project` の戻り値はコンポジションの記録です。`work_dir`、`args`、`command` や ASS のパスは、
+正常終了後に消える一時領域を指すので、そのまま再実行はできません。
+実体のあるコンパイル資料を保持する場合は `compile_project` に作業フォルダを指定してください。
+従来どおり ASS ファイルを生成し、レンダーパイプライン全体は実行しません。
+
+ルックの一覧画像は低解像度の試作です。歴史的な構図・照明・絵具の層・版画技法を再現したものではありません。[美術資料の観察](docs/look-reference-notes.md)と[実画質の検証基準](docs/visual-quality-reference.md)を参照してください。
 
 ## 最小プロジェクト
 
@@ -95,11 +124,11 @@ framekit render hello.json -o hello.mp4
 - 組み込みルック: `cinematic`、`warm_film`、`teal_orange`、`clean_photo`、`monochrome_noir`
 - ASS / libass によるタイトルとローワーサード（日本語フォント対応）
 - SRT / VTT / ASS の読み込み、タイミングシフト、焼き付け
-- EBU R128 ラウドネス（既定 −14 LUFS）、BGM ダッキング、フェード、同期オフセット
+- EBU R128 ラウドネス（既定 −14 LUFS）、BGM ダッキング、フェード、同期オフセット（符号付きで既存素材・フェードを移動。負の開始は先頭を切り、正のオフセットは自動尺に反映。[詳細](docs/parameters.md#audio-clips)）
 - アスペクト比プリセット: 16:9、9:16、1:1、4:5
 - 低解像度の高速 `preview`
-- オフライン HTML プレビューア: `src/framekit/web/previewer.html`
-- 美術史ルック（`--look` / `look:`）: バロック油彩、教会フレスコ／ステンドグラス、サンギーヌ、木炭、浮世絵など
+- オフライン HTML [レシピの名目時間と静止画・グレードの簡易確認](docs/previewer.md): `src/framekit/web/previewer.html`（実レンダー再生・フレーム単位の検証ではありません）
+- 美術史に着想を得た手続き的ルック（`--look` / `look:`）: バロック油彩、教会フレスコ／ステンドグラス、サンギーヌ、木炭、浮世絵など
 - CPU による雨・風・濡れ表現
 
 ## CLI
@@ -109,7 +138,7 @@ framekit render hello.json -o hello.mp4
 | `framekit validate project.json` | スキーマ、モデル、素材の検証 |
 | `framekit preview project.json -o preview.mp4` | 低解像度ドラフト |
 | `framekit render project.json -o out.mp4` | 本番 CPU レンダー |
-| `framekit render project.json --dry-run` | FFmpeg コマンドの表示 |
+| `framekit render project.json --dry-run` | 実行せずレンダー計画を表示 |
 | `framekit probe out.mp4` | 尺、解像度、ストリーム確認 |
 | `framekit presets` | グレード、ルック、アスペクト、テンプレート一覧 |
 | `framekit look clip.mp4 --look ukiyoe -o out.mp4` | 映像や静止画へルックを適用 |

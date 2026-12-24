@@ -8,7 +8,8 @@ from typing import Any
 from framekit.ffmpeg import ffprobe_json
 
 
-def probe_media(path: str | Path) -> dict[str, Any]:
+def probe_media(path: str | Path, *, video_details: bool = False) -> dict[str, Any]:
+    """Probe media; request detailed video fields for fixed-raster decoding."""
     info = ffprobe_json(path)
     streams = []
     for stream in info.get("streams") or []:
@@ -27,6 +28,13 @@ def probe_media(path: str | Path) -> dict[str, Any]:
                     "fps": _parse_fps(stream.get("avg_frame_rate") or stream.get("r_frame_rate")),
                 }
             )
+            if video_details:
+                entry.update(
+                    {
+                        "attached_pic": bool((stream.get("disposition") or {}).get("attached_pic")),
+                        "display_transform": _has_display_transform(stream),
+                    }
+                )
         if stream.get("codec_type") == "audio":
             entry.update(
                 {
@@ -45,6 +53,32 @@ def probe_media(path: str | Path) -> dict[str, Any]:
         "bit_rate": _maybe_int(fmt.get("bit_rate")),
         "streams": streams,
     }
+
+
+def _has_display_transform(stream: dict[str, Any]) -> bool:
+    # A rotation angle alone cannot identify flips, scale or translation.
+    # Accept only a known identity matrix (FFmpeg 16.16 / 2.30 fixed point).
+    identity = (65536, 0, 0, 0, 65536, 0, 0, 0, 1073741824)
+    for side in stream.get("side_data_list") or []:
+        if side.get("side_data_type") == "Display Matrix":
+            try:
+                matrix = tuple(
+                    int(value)
+                    for line in side["displaymatrix"].splitlines() if line.strip()
+                    for value in line.split(":", 1)[1].split()
+                )
+                if matrix != identity or float(side.get("rotation", 0)) % 360 != 0:
+                    return True
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+                return True
+    for name, value in (stream.get("tags") or {}).items():
+        if name.lower() == "rotate":
+            try:
+                if float(value) % 360 != 0:
+                    return True
+            except (TypeError, ValueError):
+                return True
+    return False
 
 
 def format_probe(report: dict[str, Any]) -> str:

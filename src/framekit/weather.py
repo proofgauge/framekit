@@ -17,9 +17,16 @@ class WeatherContext:
     seed: int = 23
 
 
+def _finite_weather_value(name: str, value: float) -> float:
+    number = float(value)
+    if not np.isfinite(number):
+        raise ValueError(f"Weather {name} must be finite")
+    return number
+
+
 def apply_wetness(rgb: np.ndarray, wetness: float) -> np.ndarray:
     """Darken albedo, raise contrast, and add a restrained specular lift."""
-    amount = float(np.clip(wetness, 0.0, 1.0))
+    amount = float(np.clip(_finite_weather_value("wetness", wetness), 0.0, 1.0))
     if amount <= 1e-4:
         return rgb
     image = as_float(rgb)
@@ -67,23 +74,38 @@ def rain_layer(
     wind_strength: float,
     ctx: WeatherContext,
 ) -> np.ndarray:
-    intensity = float(np.clip(rain, 0.0, 1.0))
+    intensity = float(np.clip(_finite_weather_value("rain", rain), 0.0, 1.0))
     layer = np.zeros((height, width), dtype=np.float32)
     if intensity <= 1e-4:
         return layer
-    rng = np.random.default_rng(ctx.seed + ctx.frame_index * 17)
+    # Rebuild the same small particle table on every call. A particle's identity,
+    # initial position and appearance depend on the seed, never the frame number.
+    # This permits random-access rendering and the same time at a different FPS.
+    time = _finite_weather_value("time", ctx.time)
+    strength = float(np.clip(_finite_weather_value("wind_strength", wind_strength), 0.0, 1.0))
+    rng = np.random.default_rng(ctx.seed)
     count = int(40 + intensity * (180 if min(height, width) < 400 else 420))
-    angle = np.deg2rad(wind_angle)
-    # 0 deg falls straight down; positive wind leans to the right.
-    dx = float(np.sin(angle) * (0.35 + 0.65 * wind_strength))
+    particles = rng.random((count, 5))
+    angle = np.deg2rad(_finite_weather_value("wind_angle", wind_angle))
+    # Retain the existing lean controls, with movement aligned to the streak.
+    dx = float(np.sin(angle) * (0.35 + 0.65 * strength))
     dy = float(np.cos(angle))
-    length = 8.0 + 18.0 * intensity + 10.0 * wind_strength
-    drift = ctx.time * (40.0 + 80.0 * wind_strength)
-    for _ in range(count):
-        x = float(rng.uniform(-20, width + 20) + dx * drift)
-        y = float((rng.uniform(-30, height + 30) + dy * drift * 1.6) % (height + 40) - 20)
-        alpha = float(0.18 + 0.45 * intensity * rng.uniform(0.6, 1.0))
-        _draw_streak(layer, x, y, dx, dy, length * rng.uniform(0.7, 1.2), alpha)
+    length = 8.0 + 18.0 * intensity + 10.0 * strength
+    lengths = length * (0.7 + 0.5 * particles[:, 3])
+    alpha = 0.18 + 0.45 * intensity * (0.6 + 0.4 * particles[:, 2])
+    speeds = (64.0 + 128.0 * strength) * (0.75 + 0.5 * particles[:, 4])
+
+    # Wrap on both axes in a domain padded beyond the longest possible streak.
+    # A streak leaves the visible canvas completely before its identity wraps
+    # to the opposite outer margin. This prevents edge pops and gradual loss of
+    # the entire rain field as horizontal drift accumulates on a long timeline.
+    margin = int(np.ceil(1.2 * length)) + 3
+    span_x = width + 2 * margin
+    span_y = height + 2 * margin
+    xs = np.remainder(particles[:, 0] * span_x + dx * speeds * time, span_x) - margin
+    ys = np.remainder(particles[:, 1] * span_y + dy * speeds * time, span_y) - margin
+    for x, y, streak_length, opacity in zip(xs, ys, lengths, alpha, strict=True):
+        _draw_streak(layer, float(x), float(y), dx, dy, float(streak_length), float(opacity))
     return layer
 
 
@@ -95,6 +117,7 @@ def apply_rain(
     wind_strength: float,
     ctx: WeatherContext,
 ) -> np.ndarray:
+    rain = _finite_weather_value("rain", rain)
     if rain <= 1e-4:
         return rgb
     layer = rain_layer(
@@ -121,24 +144,28 @@ def apply_weather(
     ctx: WeatherContext | None = None,
 ) -> np.ndarray:
     ctx = ctx or WeatherContext()
-    rain_amount = float(np.clip(rain, 0.0, 1.0))
-    wet = float(np.clip(wetness, 0.0, 1.0))
+    rain_amount = float(np.clip(_finite_weather_value("rain", rain), 0.0, 1.0))
+    wet = float(np.clip(_finite_weather_value("wetness", wetness), 0.0, 1.0))
     if rain_amount > 0 and wet <= 1e-4:
         wet = rain_amount * 0.45
     if rain_amount > 0:
         # Progressive soak: the plate gets wetter as rain continues.
-        progress = 0.55 + 0.45 * min(1.0, ctx.time / max(ctx.duration, 1e-3))
+        time = _finite_weather_value("time", ctx.time)
+        duration = _finite_weather_value("duration", ctx.duration)
+        progress = 0.55 + 0.45 * min(1.0, time / max(duration, 1e-3))
         wet = min(1.0, wet * progress + rain_amount * 0.15 * progress)
     out = apply_wetness(rgb, wet)
     out = apply_rain(
         out,
         rain=rain_amount,
         wind_angle=wind_angle,
-        wind_strength=float(np.clip(wind_strength, 0.0, 1.0)),
+        wind_strength=wind_strength,
         ctx=ctx,
     )
     return out
 
 
 def weather_active(rain: float, wetness: float) -> bool:
+    rain = _finite_weather_value("rain", rain)
+    wetness = _finite_weather_value("wetness", wetness)
     return rain > 1e-4 or wetness > 1e-4
