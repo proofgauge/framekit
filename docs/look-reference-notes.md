@@ -55,3 +55,29 @@ The exact palette candidate passed the existing Linux CI on Python 3.11 and
 3.12 (run [51578361109](https://github.com/proofgauge/framekit/actions/runs/51578361109)).
 This does not verify the combined branch, full-resolution comparison, visual
 superiority, historical fidelity, or commercial readiness.
+
+
+## Small synthetic output check (usability candidate)
+
+The Met's display images for [The Denial of Saint Peter](https://www.metmuseum.org/art/collection/search/437986)
+and [Under the Wave off Kanagawa](https://www.metmuseum.org/art/collection/search/56353)
+were revisited on 2026-12-24. Caravaggio's concentrated warm highlights on faces
+and hands sit within subdued shadows; the armor and red sleeve remain distinct
+instead of collapsing into the same dark mass. Hokusai's dark blue and paler
+blue zones remain distinct alongside pale negative spaces and delicate contours.
+These are qualitative visual observations, not calibrated measurements from the
+web images, and neither artwork's pixels have been copied into this repository.
+
+The small existing synthetic plate in `tests/test_looks.py` has a cool,
+darker gradient and a warmer rectangle. A new regression exercises the real
+still-image CLI and decodes its PNG outputs, checking whether the ukiyo-e
+output retains broad blue/warm separation and the baroque output keeps the
+focal region brighter than the ground. Its RGB luma proxy is not a calibrated
+light measurement. Each CI job can print a bounded PNG diagnostic with
+the source and two actual look outputs (a maximum of 32,768 PNG bytes, marked
+`FRAMEKIT_USABILITY_LOOK_PNG_BASE64=`), using only the synthetic fixture.
+This is source-versus-look inspection, not a baseline-versus-candidate
+artistic reproduction test. Do not infer contour fidelity, painterly lighting,
+real materials, historical accuracy or artistic acceptance from the fixture.
+The new usability candidate still needs its own CI run and real-image
+before/after and perceptual checks.

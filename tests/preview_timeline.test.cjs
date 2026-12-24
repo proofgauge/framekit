@@ -27,6 +27,13 @@ class Element {
     this.lastCanvasText = "";
     this.drewStill = false;
   }
+  get value() { return this._value; }
+  set value(value) {
+    if (this.min === undefined) { this._value = String(value); return; }
+    const min = Number(this.min), max = Number(this.max), step = Number(this.step);
+    const snapped = min + Math.round((Number(value) - min) / step) * step;
+    this._value = String(Number(Math.min(max, Math.max(min, snapped)).toFixed(10)));
+  }
   addEventListener(type, handler) { this.listeners.set(type, handler); }
   fire(type) { return this.listeners.get(type)?.({ target: this }); }
   getContext() {
@@ -50,14 +57,29 @@ function page() {
   const document = {
     createElement: tag => new Element(tag),
     getElementById(id) {
-      if (!elements.has(id)) elements.set(id, new Element("div"));
+      if (!elements.has(id)) {
+        const element = new Element("div");
+        const range = html.match(new RegExp('id="' + id + '" type="range" min="([^"]+)" max="([^"]+)" step="([^"]+)"'));
+        if (range) [, element.min, element.max, element.step] = range;
+        elements.set(id, element);
+      }
       return elements.get(id);
     }
   };
   const frames = new Map();
   let nextFrame = 0;
+  const images = [];
+  const revoked = [];
+  let nextImage = 0;
   const context = vm.createContext({
     document,
+    URL: {
+      createObjectURL: () => "blob:test-" + (++nextImage),
+      revokeObjectURL: url => revoked.push(url)
+    },
+    Image: class {
+      constructor() { this.width = 960; this.height = 540; images.push(this); }
+    },
     performance: { now: () => 100 },
     requestAnimationFrame(callback) {
       const id = ++nextFrame;
@@ -98,6 +120,32 @@ function page() {
       vm.runInContext("image = { width: 960, height: 540 }; drawFrame(0)", context);
     },
     play() { document.getElementById("playBtn").fire("click"); },
+    slider(key, value) {
+      const input = document.getElementById(key);
+      input.value = value;
+      input.fire("input");
+    },
+    applySliders() { document.getElementById("applyGradeBtn").fire("click"); },
+    loadStill(name) {
+      const input = document.getElementById("imageFile");
+      input.files = [{ name }];
+      input.fire("change");
+      return images[images.length - 1];
+    },
+    finishStill(img, success) { (success ? img.onload : img.onerror)(); },
+    gradePixels(values, grade) {
+      context.fixturePixels = Uint8ClampedArray.from(values);
+      context.fixtureGrade = grade;
+      const powCalls = vm.runInContext(`(() => {
+        const original = Math.pow;
+        let calls = 0;
+        Math.pow = (...args) => { calls++; return original(...args); };
+        try { applyGrade({ data: fixturePixels }, fixtureGrade); }
+        finally { Math.pow = original; }
+        return calls;
+      })()`, context);
+      return { pixels: Array.from(context.fixturePixels), powCalls };
+    },
     state() {
       const stage = document.getElementById("stage");
       return {
@@ -106,6 +154,12 @@ function page() {
         status: document.getElementById("status").textContent,
         editorText: document.getElementById("jsonText").value,
         playDisabled: document.getElementById("playBtn").disabled,
+        applyGradeDisabled: document.getElementById("applyGradeBtn").disabled,
+        grade: JSON.parse(vm.runInContext("JSON.stringify(gradeFromUI())", context)),
+        gradeLabels: Object.fromEntries(["exposure", "contrast", "saturation", "gamma", "vignette"]
+          .map(key => [key, document.getElementById(key + "V").textContent])),
+        imageStatus: document.getElementById("imageStatus").textContent,
+        revoked: revoked.slice(),
         gradeDisabled: ["exposure", "contrast", "saturation", "gamma", "vignette"]
           .map(key => document.getElementById(key).disabled),
         lastCanvasText: stage.lastCanvasText,
@@ -360,4 +414,111 @@ test("signed audio sync shifts placement without shifting nominal cursor", () =>
   const nonAudio = browser.resolve({ tracks: [track([color(2, { offset: 10 })])] });
   assert.equal(nonAudio.tracks[0].items[0].start, 0);
   assert.equal(nonAudio.duration, 2);
+});
+
+test("native file controls and JSON editor have labels and visible focus styles", () => {
+  assert.match(html, /<label class="file">Project JSON file <input id="projectFile" type="file"[^>]*><\/label>/);
+  assert.match(html, /<label class="file">Still image <input id="imageFile" type="file"[^>]*><\/label>/);
+  for (const id of ["projectFile", "imageFile"]) {
+    const field = html.match(new RegExp('<input id="' + id + '"[^>]*>'))[0];
+    assert.doesNotMatch(field, /\bhidden\b|tabindex="-1"/);
+  }
+  assert.match(html, /<label[^>]*for="jsonText"[^>]*>/);
+  assert.match(html, /<textarea[^>]*aria-describedby="editorHelp"/);
+  assert.match(html, /:focus-visible\s*\{[^}]*outline:/);
+  assert.doesNotMatch(script, /parentElement\.addEventListener\("click"/);
+});
+
+test("valid grade ranges and shown values transfer explicitly without changing other recipe fields", () => {
+  const browser = page();
+  const recipe = {
+    name: "grade-check",
+    grade: { preset: "warm_film", exposure: 2.503, contrast: 0.2, saturation: 2.4,
+      gamma: 0.2, vignette: 0.5, lut: "show.cube", grain: 0.08 },
+    tracks: [track([{ type: "color", duration: 2, grade: { contrast: 0.9 } }])]
+  };
+  const input = JSON.stringify(recipe);
+  browser.edit(input);
+  let state = browser.state();
+  assert.equal(state.currentProject, "grade-check");
+  assert.deepEqual(state.grade, { exposure: 2.5, contrast: 0.2, saturation: 2.4, gamma: 0.2, vignette: 0.5 });
+  assert.equal(state.gradeLabels.exposure, "2.50");
+  assert.equal(state.gradeLabels.gamma, "0.20");
+  assert.equal(state.applyGradeDisabled, false);
+  browser.slider("gamma", 2.8);
+  assert.equal(browser.state().editorText, input);
+  browser.applySliders();
+  state = browser.state();
+  const next = JSON.parse(state.editorText);
+  assert.deepEqual(next.tracks, recipe.tracks);
+  assert.equal(next.grade.preset, "warm_film");
+  assert.equal(next.grade.lut, "show.cube");
+  assert.equal(next.grade.grain, 0.08);
+  assert.deepEqual([next.grade.exposure, next.grade.gamma], [2.5, 2.8]);
+  assert.match(state.status, /not saved/);
+  browser.edit(JSON.stringify({ ...recipe, grade: { gamma: 0 } }));
+  state = browser.state();
+  assert.equal(state.currentProject, null);
+  assert.equal(state.applyGradeDisabled, true);
+  assert.match(state.status, /grade.gamma.*0.1.*3/);
+  browser.edit(JSON.stringify({ ...recipe, grade: { preset: "clean_photo", exposure: null } }));
+  assert.equal(browser.state().grade.exposure, 0.02);
+});
+
+test("still input failure removes old pixels, latest load wins and object URLs are released", () => {
+  const browser = page();
+  browser.edit(JSON.stringify({ name: "still-check", tracks: [track([color(1)])] }));
+  const first = browser.loadStill("first.png");
+  browser.finishStill(first, true);
+  assert.equal(browser.state().drewStill, true);
+  assert.match(browser.state().imageStatus, /first.png/);
+  const pending = browser.loadStill("older.png");
+  assert.equal(browser.state().drewStill, false);
+  const newest = browser.loadStill("newest.png");
+  browser.finishStill(newest, true);
+  browser.finishStill(pending, false);
+  assert.equal(browser.state().drewStill, true);
+  assert.match(browser.state().imageStatus, /newest.png/);
+  const corrupt = browser.loadStill("corrupt.png");
+  browser.finishStill(corrupt, false);
+  assert.equal(browser.state().hasStill, false);
+  assert.equal(browser.state().drewStill, false);
+  assert.match(browser.state().imageStatus, /Could not decode still: corrupt.png/);
+  assert.equal(browser.state().revoked.length, 4);
+});
+
+function scalarGrade(values, g) {
+  const data = Uint8ClampedArray.from(values);
+  for (let i = 0; i < data.length; i += 4) {
+    let r = data[i] / 255, gv = data[i + 1] / 255, b = data[i + 2] / 255;
+    r = Math.pow(Math.min(1, Math.max(0, r + g.exposure * 0.15)), 1 / g.gamma);
+    gv = Math.pow(Math.min(1, Math.max(0, gv + g.exposure * 0.15)), 1 / g.gamma);
+    b = Math.pow(Math.min(1, Math.max(0, b + g.exposure * 0.15)), 1 / g.gamma);
+    r = (r - 0.5) * g.contrast + 0.5;
+    gv = (gv - 0.5) * g.contrast + 0.5;
+    b = (b - 0.5) * g.contrast + 0.5;
+    const y = 0.2126 * r + 0.7152 * gv + 0.0722 * b;
+    data[i] = Math.min(255, Math.max(0, (y + (r - y) * g.saturation) * 255));
+    data[i + 1] = Math.min(255, Math.max(0, (y + (gv - y) * g.saturation) * 255));
+    data[i + 2] = Math.min(255, Math.max(0, (y + (b - y) * g.saturation) * 255));
+  }
+  return Array.from(data);
+}
+
+test("8-bit tone lookup preserves scalar RGBA results and bounds pow evaluations", () => {
+  const browser = page();
+  const fixture = [];
+  for (let i = 0; i < 1024; i++) {
+    fixture.push(i % 256, (i * 67) % 256, (i * 151 + 17) % 256, (i * 47) % 256);
+  }
+  for (const g of [
+    { exposure: 0, contrast: 1, saturation: 1, gamma: 1, vignette: 0 },
+    { exposure: -0.04, contrast: 1.14, saturation: 0.86, gamma: 0.96, vignette: 0.38 },
+    { exposure: 3, contrast: 3, saturation: 3, gamma: 0.1, vignette: 0 },
+    { exposure: -3, contrast: 0, saturation: 0, gamma: 3, vignette: 0 }
+  ]) {
+    const result = browser.gradePixels(fixture, g);
+    assert.deepEqual(result.pixels, scalarGrade(fixture, g));
+    assert.equal(result.powCalls, 256); // prior scalar path: 3072 for this fixture
+  }
 });

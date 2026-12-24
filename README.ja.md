@@ -17,7 +17,7 @@ English: [README.md](README.md)
 ## インストール
 
 ```bash
-git clone <this-repo> framekit
+git clone https://github.com/proofgauge/framekit.git framekit
 cd framekit
 python -m pip install -e .
 framekit --version
@@ -32,6 +32,7 @@ framekit preview examples/slideshow.json -o preview.mp4
 framekit render examples/slideshow.json -o out.mp4
 framekit render examples/slideshow.json -o out.mp4 --dry-run
 framekit probe out.mp4
+framekit look examples/assets/photo_a.png --look ukiyoe -o ukiyoe.png
 framekit look-sheet examples/assets/photo_a.png -o looks.png
 framekit render examples/looks_rain.yaml --look oil-baroque -o baroque-rain.mp4
 ```
@@ -43,7 +44,10 @@ FFmpeg レンダー・ラウドネス測定、ルック／天候処理は行い�
 表示されたコマンドはそのまま実行するスクリプトではありません。
 
 実際の `render` と `preview` は、指定した出力先の親フォルダ内に毎回固有の一時領域を作り、
-その回に生成したタイトル・字幕のみを使用します。ラウドネスの測定と適用でも同じ ASS を再利用します。
+その回に生成したタイトル・字幕のみを使用します。ラウドネス測定は最終コンポジションと同じ尺・音声ミックスを使い、
+音声素材だけを処理します。映像素材限定の入力や字幕の描画は測定しません。
+出力区間内に音声クリップがなければ測定を省き、従来どおりステレオの無音トラックを出力します。
+最終コンポジションではその回に生成した ASS を再利用します。
 各処理が成功を報告し空でない出力を確認した場合のみ、既存の納品ファイルを置き換えます。
 置き換えに成功する前に検出した失敗では既存の納品を保持しますが、置き換え後の一時領域の片付けに失敗することもあります。
 映像のルック／天候処理では、完全な RGB フレーム、1 フレーム以上の処理、エンコーダーへの全フレーム書込、
@@ -58,14 +62,30 @@ FFmpeg レンダー・ラウドネス測定、ルック／天候処理は行い�
 この確認は処理・フレームの完全性を対象とし、期待される尺、元の時刻情報、別ストリームの意図した選択や映像品質を保証するものではありません。
 デコーダーが期待より少ない完全フレームを出して正常終了する場合は検出できません。
 映像ルックは取得したメタデータをもとに一定フレームレートへ変換するため、可変フレームレート素材・厳密な映像音声同期は別途検証が必要です。
-静止画・連番画像・コンタクトシートの納品動作は今回変更していません。
+静止画への `look`、`look-sheet`、連番画像から単一映像へ変換する `look` も、宣言されたすべての入力素材を保護し、
+納品先と同じファイルシステムに出力を一時保存します。連番は入力順に完全な RGB フレームを1枚ずつ書き込み、
+エンコーダーが正常終了した場合に納品します。読込・処理・エンコード・保存に失敗した場合は既存の納品を置き換えません。
+出力形式を決める拡張子は維持します。連番は単一映像ファイルの作成を対象とし、画像パターンやセグメント付きプレイリストのような
+複数出力をまとめて原子的に置き換えることはできません。一時領域に付随ファイルが生成された場合は一部のみ納品せず失敗とします。
 
 `render_project` の戻り値はコンポジションの記録です。`work_dir`、`args`、`command` や ASS のパスは、
 正常終了後に消える一時領域を指すので、そのまま再実行はできません。
 実体のあるコンパイル資料を保持する場合は `compile_project` に作業フォルダを指定してください。
 従来どおり ASS ファイルを生成し、レンダーパイプライン全体は実行しません。
 
-ルックの一覧画像は低解像度の試作です。歴史的な構図・照明・絵具の層・版画技法を再現したものではありません。[美術資料の観察](docs/look-reference-notes.md)と[実画質の検証基準](docs/visual-quality-reference.md)を参照してください。
+ルックの一覧画像は低解像度の試作です。歴史的な構図・照明・絵具の層・版画技法を再現したものではありません。[美術資料の観察](docs/look-reference-notes.md)、[ステンドグラス資料とCPU処理](docs/stained-glass-quality.md)、[実画質の検証基準](docs/visual-quality-reference.md)を参照してください。
+
+## オフラインの時間配置・グレード確認
+
+取得したレポジトリから [previewer.html](src/framekit/web/previewer.html) をブラウザでローカルに開き、
+プロジェクト JSON と必要なら静止画を選びます。JSON を編集したら欄から離れると表示が更新されます。
+5つのグレードスライダーで簡易確認し、**Use shown grade values in JSON** ボタンを押すとその数値を
+JSON 編集欄に反映します。ファイルには自動保存しません。編集した JSON をご自身でコピー・保存してから
+`framekit validate`、`framekit preview` や `render` を実行してください。HTML は固定サイズの簡易表示で、
+FFmpeg とはグレードの計算が異なり、実レンダー映像ではありません。[詳細](docs/previewer.md)。
+
+素材がまだないレシピは `framekit validate project.json --no-assets` でスキーマと名目時間を確認できます。
+メディアの尺を取得しないため、映像・音声クリップには明示的な `duration` が必要です。本番レンダーには素材が必要です。
 
 ## 最小プロジェクト
 

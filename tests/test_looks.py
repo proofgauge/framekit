@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import base64
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from framekit.errors import FramekitError
 from framekit.looks.engine import LOOK_NAMES, apply_look, normalize_look
@@ -94,3 +96,68 @@ def test_contact_sheet_and_image_look(tmp_path: Path, assets_dir: Path) -> None:
     out = tmp_path / "ukiyoe.png"
     assert main(["look", str(assets_dir / "photo_a.png"), "--look", "ukiyoe", "-o", str(out)]) == 0
     assert out.exists()
+
+
+def test_reference_inspired_fixture_regions_via_real_still_cli(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Measure broad color/focal separation on the existing synthetic plate.
+
+    This is an output-pixel regression, not an artwork match or aesthetic verdict.
+    """
+    from framekit.cli import main
+
+    source = _plate()
+    src = tmp_path / "synthetic-plate.png"
+    Image.fromarray(source).save(src)
+    panels = [("Source", Image.fromarray(source))]
+    outputs = {}
+    for look in ("ukiyoe", "oil-baroque"):
+        dest = tmp_path / f"{look}.png"
+        assert main(["look", str(src), "--look", look, "-o", str(dest)]) == 0
+        with Image.open(dest) as image:
+            assert image.size == (96, 64)
+            plate = image.convert("RGB")
+            outputs[look] = np.asarray(plate, dtype=np.float64)
+            panels.append((look, plate))
+
+    # Use interiors well away from the filter's shifted/smoothed boundaries.
+    # Hokusai reference: distinctly blue/pale regions, not hue inversion.
+    dark = (slice(4, 12), slice(4, 12))
+    focal = (slice(22, 34), slice(28, 62))
+    blue = outputs["ukiyoe"][dark].mean(axis=(0, 1))
+    warm = outputs["ukiyoe"][focal].mean(axis=(0, 1))
+    assert blue[2] - blue[0] > 20
+    assert warm[0] - blue[0] > 70
+    assert warm[0] - warm[2] > 20
+
+    # Caravaggio reference: a warm focal patch should remain brighter than
+    # the subdued ground. This simple RGB luma proxy is not calibrated light.
+    weights = np.array([0.2126, 0.7152, 0.0722])
+    dark_luma = float((outputs["oil-baroque"][dark] @ weights).mean())
+    focal_luma = float((outputs["oil-baroque"][focal] @ weights).mean())
+    assert focal_luma - dark_luma > 50
+
+    # Inspect the actual fixture/source and decoded look outputs together.
+    # Only this generated test plate enters the bounded public CI diagnostic.
+    sheet = Image.new("RGB", (96 * len(panels), 84), (20, 20, 20))
+    draw = ImageDraw.Draw(sheet)
+    for index, (label, panel) in enumerate(panels):
+        x = index * 96
+        sheet.paste(panel, (x, 0))
+        draw.text((x + 3, 66), label, fill=(235, 235, 235))
+    buffer = BytesIO()
+    sheet.save(buffer, format="PNG", optimize=True)
+    png = buffer.getvalue()
+    with capfd.disabled():
+        print(
+            "FRAMEKIT_USABILITY_LOOK_METRICS "
+            f"blue_B_minus_R={blue[2] - blue[0]:.2f} "
+            f"warm_R_minus_blue_R={warm[0] - blue[0]:.2f} "
+            f"warm_R_minus_B={warm[0] - warm[2]:.2f} "
+            f"baroque_focal_minus_ground_luma={focal_luma - dark_luma:.2f}"
+        )
+        if len(png) <= 32768:
+            print("FRAMEKIT_USABILITY_LOOK_PNG_BASE64=" + base64.b64encode(png).decode("ascii"))
+        else:
+            print("FRAMEKIT_USABILITY_LOOK_PNG_OMITTED size_over_32768")

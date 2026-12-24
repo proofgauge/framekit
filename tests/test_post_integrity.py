@@ -1,4 +1,4 @@
-"""Video post-process delivery and child-lifecycle checks with fake subprocesses."""
+"""Post-process delivery, image-format, and media child-lifecycle checks."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from framekit import post
 from framekit import probe as media_probe
@@ -351,3 +352,214 @@ def test_cover_only_or_missing_index_fails_before_spawn(monkeypatch, files, deta
         post.process_video(source, dest)
     assert probes == [source] and not calls
     _assert_preserved(files)
+
+
+@pytest.fixture
+def image_sources(tmp_path):
+    first, second = tmp_path / "first.png", tmp_path / "second.png"
+    Image.new("RGB", (17, 11), (200, 20, 30)).save(first)
+    Image.new("RGB", (20, 14), (20, 30, 220)).save(second)
+    return first, second
+
+
+def _post_image_route(route, sources, dest):
+    first, second = sources
+    if route == "still":
+        return post.process_image(first, dest)
+    if route == "sheet":
+        return post.render_contact_sheet(first, dest, tile_width=32)
+    return post.process_image_sequence([first, second], dest)
+
+
+@pytest.mark.parametrize("route", ["still", "sheet", "sequence"])
+@pytest.mark.parametrize("alias", ["same", "hardlink", "symlink"])
+def test_image_routes_reject_all_inputs_before_reading(monkeypatch, image_sources, alias, route):
+    first, second = image_sources
+    source = second if route == "sequence" else first
+    original = {path: path.read_bytes() for path in image_sources}
+    dest = source.with_name("alias.png")
+    if alias == "same":
+        dest = source
+    else:
+        try:
+            if alias == "hardlink":
+                dest.hardlink_to(source)
+            else:
+                dest.symlink_to(source)
+        except OSError as exc:
+            pytest.skip(f"Link creation unavailable: {exc}")
+
+    def forbidden(*_a, **_kw):
+        pytest.fail("post processing started despite output/source collision")
+
+    monkeypatch.setattr(post, "load_rgb", forbidden)
+    monkeypatch.setattr(post.subprocess, "Popen", forbidden)
+    with pytest.raises(RenderError, match="overwrite an input|not a symlink"):
+        _post_image_route(route, image_sources, dest)
+    assert dest.read_bytes() == original[source]
+    assert all(path.read_bytes() == data for path, data in original.items())
+    assert not list(first.parent.glob(".framekit-*"))
+
+
+@pytest.mark.parametrize("suffix", [".png", ".jpg"])
+def test_still_look_preserves_format_and_dimensions(image_sources, suffix):
+    first, _second = image_sources
+    before = first.read_bytes()
+    dest = first.with_name("delivery" + suffix)
+    dest.write_bytes(_PREVIOUS)
+    assert post.process_image(first, dest) == dest
+    with Image.open(dest) as result:
+        assert result.size == (17, 11) and result.mode == "RGB"
+        assert result.format == ("PNG" if suffix == ".png" else "JPEG")
+        assert max(abs(a - b) for a, b in zip(result.getpixel((0, 0)), (200, 20, 30), strict=True)) <= 4
+    assert first.read_bytes() == before
+    assert not list(first.parent.glob(".framekit-*"))
+
+
+def test_sheet_preserves_layout_and_source_tile(image_sources):
+    first, second = image_sources
+    before = first.read_bytes()
+    dest = first.with_name("sheet.png")
+    dest.write_bytes(_PREVIOUS)
+    assert _post_image_route("sheet", (first, second), dest) == dest
+    rows = (len(post.LOOK_NAMES) + 1 + 3) // 4
+    tile_height = round(11 * 32 / 17)
+    with Image.open(dest) as result:
+        assert result.size == (4 * 32, rows * (tile_height + 22))
+        assert result.getpixel((0, 0)) == (200, 20, 30)
+    assert first.read_bytes() == before
+    assert not list(first.parent.glob(".framekit-*"))
+
+
+@pytest.mark.parametrize("route", ["still", "sheet"])
+def test_failed_pillow_save_does_not_replace_old_delivery(monkeypatch, image_sources, route):
+    first, _second = image_sources
+    original = {path: path.read_bytes() for path in image_sources}
+    dest = first.with_name("old.png")
+    dest.write_bytes(_PREVIOUS)
+
+    def partial_save(_image, target, *_a, **_kw):
+        path = Path(target)
+        assert path != dest and path.suffix == dest.suffix
+        path.write_bytes(b"incomplete image")
+        raise OSError("mock disk failure")
+
+    monkeypatch.setattr(Image.Image, "save", partial_save)
+    with pytest.raises(OSError, match="mock disk failure"):
+        _post_image_route(route, image_sources, dest)
+    assert dest.read_bytes() == _PREVIOUS
+    assert all(path.read_bytes() == data for path, data in original.items())
+    assert not list(first.parent.glob(".framekit-*"))
+
+
+def _mock_sequence_encoder(monkeypatch, *, sidecar=False, **options):
+    children, calls, logs = [], [], []
+
+    def spawn(args, **kwargs):
+        path = Path(args[-1])
+        calls.append(args)
+        log = kwargs["stderr"]
+        assert log != subprocess.PIPE and not log.closed
+        log.write(b"x" * 20000 + b"sequence-tail")
+        logs.append(log)
+        if sidecar:
+            (path.parent / "extra-segment.ts").write_bytes(b"segment")
+        child = _Child(output=path, **options)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(post, "which_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(post.subprocess, "Popen", spawn)
+    return children, calls, logs
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"status": 8}, "Image-sequence encode failed"),
+        ({"broken": True}, "mock encoder pipe closed"),
+        ({"short": True}, "Incomplete write to look/weather encoder"),
+        ({"missing": True}, "produced no output"),
+        ({"sidecar": True}, "single-file output format"),
+    ],
+)
+def test_sequence_encoder_failures_preserve_old_delivery(monkeypatch, image_sources, options, message):
+    first, _second = image_sources
+    original = {path: path.read_bytes() for path in image_sources}
+    dest = first.with_name("delivery.mp4")
+    dest.write_bytes(_PREVIOUS)
+    children, calls, logs = _mock_sequence_encoder(monkeypatch, **options)
+    with pytest.raises(RenderError, match=message) as error:
+        _post_image_route("sequence", image_sources, dest)
+    if options.get("status"):
+        assert "sequence-tail" in str(error.value) and len(str(error.value)) < 17000
+    assert len(children) == len(calls) == 1
+    _assert_reaped(children, logs)
+    assert dest.read_bytes() == _PREVIOUS
+    assert all(path.read_bytes() == data for path, data in original.items())
+    assert not list(first.parent.glob(".framekit-*"))
+
+
+def test_later_sequence_read_failure_recovers_encoder(monkeypatch, image_sources):
+    first, second = image_sources
+    before = first.read_bytes(), second.read_bytes()
+    dest = first.with_name("delivery.mp4")
+    dest.write_bytes(_PREVIOUS)
+    children, calls, logs = _mock_sequence_encoder(monkeypatch, stubborn=True)
+    original_load = post.load_rgb
+
+    def read(path):
+        if path == second:
+            raise OSError("second image unavailable")
+        return original_load(path)
+
+    monkeypatch.setattr(post, "load_rgb", read)
+    with pytest.raises(RenderError, match="second image unavailable"):
+        _post_image_route("sequence", image_sources, dest)
+    assert len(calls) == 1 and children[0].terminated and children[0].killed
+    assert len(children[0].stdin.writes) == 1
+    _assert_reaped(children, logs)
+    assert dest.read_bytes() == _PREVIOUS
+    assert (first.read_bytes(), second.read_bytes()) == before
+    assert not list(first.parent.glob(".framekit-*"))
+
+
+def test_real_image_sequence_publishes_one_silent_video_in_input_order(image_sources):
+    first, second = image_sources
+    before = first.read_bytes(), second.read_bytes()
+    dest = first.with_name("delivery.mp4")
+    dest.write_bytes(_PREVIOUS)
+    assert post.process_image_sequence([first, second], dest, fps=5, preview=True) == dest
+    report = media_probe.probe_media(dest)
+    streams = report["streams"]
+    assert len(streams) == 1 and streams[0]["codec_type"] == "video"
+    assert (streams[0]["width"], streams[0]["height"], streams[0]["fps"]) == (16, 10, 5.0)
+    result = subprocess.run(
+        [post.which_ffmpeg(), "-v", "error", "-i", str(dest), "-f", "rawvideo",
+         "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=True,
+    )
+    assert len(result.stdout) == 2 * 10 * 16 * 3
+    rgb = np.frombuffer(result.stdout, dtype=np.uint8).reshape(2, 10, 16, 3)
+    colors = rgb.mean(axis=(1, 2))
+    assert colors[0, 0] > 180 and colors[0, 2] < 60
+    assert colors[1, 2] > 190 and colors[1, 0] < 60
+    assert (first.read_bytes(), second.read_bytes()) == before
+    assert not list(first.parent.glob(".framekit-*"))
+
+
+@pytest.mark.parametrize("fps", [0, -1, float("nan"), float("inf")])
+def test_invalid_sequence_rate_is_rejected_before_read_or_spawn(monkeypatch, image_sources, fps):
+    first, second = image_sources
+    dest = first.with_name("delivery.mp4")
+    dest.write_bytes(_PREVIOUS)
+
+    def forbidden(*_a, **_kw):
+        pytest.fail("sequence processing began despite invalid fps")
+
+    monkeypatch.setattr(post, "load_rgb", forbidden)
+    monkeypatch.setattr(post.subprocess, "Popen", forbidden)
+    with pytest.raises(RenderError, match="frame rate must be positive and finite"):
+        post.process_image_sequence([first, second], dest, fps=fps)
+    assert dest.read_bytes() == _PREVIOUS
+    assert not list(first.parent.glob(".framekit-*"))

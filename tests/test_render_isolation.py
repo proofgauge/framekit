@@ -13,7 +13,7 @@ from framekit.timeline import build_timeline
 _REAL_MEASURE = compose._measure_loudnorm
 
 
-def _project(tmp_path, monkeypatch, *, with_text=True, look=None, audio=True):
+def _project(tmp_path, monkeypatch, *, with_text=True, look=None, audio=True, outside=False):
     recipe = tmp_path / "project.json"
     recipe.write_text("synthetic test recipe", encoding="utf-8")
     sound = tmp_path / "input.wav"
@@ -29,9 +29,12 @@ def _project(tmp_path, monkeypatch, *, with_text=True, look=None, audio=True):
     if audio:
         tracks.append({
             "type": "audio", "id": "audio",
-            "clips": [{"type": "audio", "src": sound.name, "duration": 2.0}],
+            "clips": [{"type": "audio", "src": sound.name, "duration": 2.0,
+                       "start": 2.0 if outside else 0.0}],
         })
     data = {"width": 320, "height": 180, "tracks": tracks}
+    if outside:
+        data["duration"] = 2.0
     if look is not None:
         data["look"] = look
     if with_text:
@@ -77,6 +80,55 @@ def test_dry_run_never_creates_artifacts_or_runs_measurement(tmp_path, monkeypat
     assert ("text overlay pass deferred" in plan.command) == bool(look)
     assert ("ass=filename=" in plan.filter_complex) == (look is None)
     assert "loudnorm=" in plan.filter_complex
+    assert "print_format=json" in _measurement_filter(plan)
+
+
+def _measurement_filter(graph):
+    args = graph.measurement_args
+    assert args is not None
+    assert args.count("-map") == 1 and args[args.index("-map") + 1] == "[aout]"
+    assert args[-3:] == ["-f", "null", "-"]
+    filters = args[args.index("-filter_complex") + 1]
+    assert "[vout]" not in filters and "ass=filename=" not in filters
+    return filters
+
+
+@pytest.mark.parametrize("mode", ["silent", "excluded", "preview", "single-pass", "normalize-off"])
+def test_no_measurement_when_not_needed(tmp_path, monkeypatch, mode):
+    recipe = _project(
+        tmp_path, monkeypatch, audio=mode != "silent", outside=mode == "excluded"
+    )
+    project, _timeline = compose.validate_project_file(recipe)
+    if mode == "single-pass":
+        project.audio.two_pass = False
+    if mode == "normalize-off":
+        project.audio.normalize = False
+    output = tmp_path / "out.mp4"
+    output.write_bytes(b"previous delivery")
+    preview = mode == "preview"
+
+    plan = compose.render_project(recipe, output, preview=preview, dry_run=True)
+    assert plan.measurement_args is None
+    assert "measurement deferred" not in plan.command
+    assert output.read_bytes() == b"previous delivery"
+
+    def encode(args, **_kwargs):
+        assert "-f" not in args or args[args.index("-f") + 1] != "null"
+        Path(args[-1]).write_bytes(b"fresh result")
+        return SimpleNamespace(returncode=0, stderr="")
+
+    # The fixture's forbidden measurement remains installed.
+    monkeypatch.setattr(compose, "run_command", encode)
+    graph = compose.render_project(recipe, output, preview=preview)
+    assert graph.measurement_args is None
+    assert ("anullsrc=r=48000:cl=stereo" in graph.filter_complex) == (
+        mode in {"silent", "excluded"}
+    )
+    assert graph.args[graph.args.index("-ar") + 1] == "48000"
+    assert graph.args[graph.args.index("-ac") + 1] == "2"
+    assert "[aout]" in graph.args
+    assert output.read_bytes() == b"fresh result"
+    assert not graph.work_dir.exists()
 
 
 def test_dry_run_does_not_modify_existing_output_or_workdir(tmp_path, monkeypatch):
@@ -106,7 +158,7 @@ def test_consecutive_runs_are_isolated_and_publish_only_fresh_sidecars(tmp_path,
 
     def measure(graph):
         calls.append("measure")
-        assert "print_format=json" in graph.filter_complex
+        assert "print_format=json" in _measurement_filter(graph)
         return {"input_i": "-18", "input_tp": "-2", "input_lra": "5",
                 "input_thresh": "-28", "target_offset": "0"}
 
@@ -185,7 +237,7 @@ def test_two_pass_materializes_sidecars_once_and_reuses_paths(
         for path in measured_paths:
             measured_bytes[path] = path.read_bytes()
         check_filters(graph.filter_complex, measured_paths)
-        assert "print_format=json" in graph.filter_complex
+        assert "print_format=json" in _measurement_filter(graph)
         if have_stats:
             return {
                 "input_i": "-18", "input_tp": "-2", "input_lra": "5",
@@ -260,6 +312,7 @@ def test_nonzero_measurement_stops_before_delivery(tmp_path, monkeypatch):
     def measure(args, **_kwargs):
         calls.append(args)
         assert args[-3:] == ["-f", "null", "-"]
+        assert args.count("-map") == 1 and args[args.index("-map") + 1] == "[aout]"
         return SimpleNamespace(returncode=1, stderr="mock measurement failure")
 
     monkeypatch.setattr(compose, "run_command", measure)

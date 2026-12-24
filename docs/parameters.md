@@ -1,6 +1,6 @@
 # Project parameters
 
-framekit projects are UTF-8 JSON or YAML recipes validated by `src/framekit/schema/project.schema.json`. YAML is loaded with `safe_load` only.
+framekit projects are UTF-8 JSON or YAML recipes validated by `src/framekit/schema/project.schema.json`. YAML is loaded with `safe_load` only. All numeric model fields must be finite; nonnumeric values, NaN, and positive or negative infinity are rejected at recipe validation rather than reaching FFmpeg. Finite signed offsets remain valid. The Python model's existing numeric-string coercion is unchanged; CLI recipes must still satisfy the JSON Schema's numeric field types. This does not guarantee that arbitrarily large finite requests are renderable.
 
 ## Canvas
 
@@ -56,9 +56,20 @@ run, with adjacent cuts batched in one concat operation and gaps separating
 runs. When at least one frame remains after source trimming and resampling, a
 visual source shorter than its declared frame count is held on its last frame
 within that interval, rather than moving a later cut earlier. An empty trimmed
-source has no frame to hold. Completely off-program video/overlay spans
+source has no frame to hold. During a real render, each file-backed visual
+span is checked on the same prepared frame stream before the hold: a
+one-frame validation output goes to a null muxer, not the exported video.
+If no frame reaches that output, the render fails rather than silently
+showing the lower track or background. A dry plan still creates no output.
+Staged delivery preserves a previous output on failure. This requires
+FFmpeg's `-abort_on empty_output_stream` support; see
+[FFmpeg documentation](https://ffmpeg.org/ffmpeg.html). Completely off-program video/overlay spans
 under a hard duration are omitted from the render graph; declared assets
-are still validated. The compiler keeps FFmpeg xfade inputs at a common
+are still validated. Source paths and per-clip LUT paths are checked separately,
+so a LUT on a color clip is also checked even though that clip has no `src`.
+An explicit `framekit validate --no-assets` bypasses file existence
+checks; it does not establish that a recipe's media can be rendered.
+The compiler keeps FFmpeg xfade inputs at a common
 constant frame rate, raster, pixel format and time base
 ([FFmpeg filter documentation](https://ffmpeg.org/ffmpeg-filters.html#xfade)).
 
@@ -168,6 +179,8 @@ remain separate from this import change.
 Run the WebVTT regression tests and ASS timing checks as part of release QA.
 
 ## CLI
+
+`framekit validate project.json --no-assets` also skips media probing. The schema and nominal timeline still apply, so video and audio clips need explicit durations. This is not a complete FFmpeg/frame-grid or output check; render with actual assets to test those paths.
 
 ```bash
 framekit validate project.json

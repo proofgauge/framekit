@@ -76,6 +76,10 @@ class CompiledGraph:
     inputs: list[str] = field(default_factory=list)
     titles_ass: Path | None = None
     subtitles_ass: Path | None = None
+    frame_checks: list[str] = field(default_factory=list)
+    video_label: str = "vout"
+    audio_label: str = "aout"
+    measurement_args: list[str] | None = None
 
 
 class _Graph:
@@ -272,14 +276,42 @@ def _overlay_span(
     return out
 
 
-def _fit_span_frames(graph: _Graph, label: str, frame_count: int, fps: float) -> str:
-    """Keep later visual edits on the declared frame boundaries even for a short source."""
+def _fit_span_frames(
+    graph: _Graph,
+    label: str,
+    frame_count: int,
+    fps: float,
+    *,
+    frame_checks: list[str] | None = None,
+) -> str:
+    """Require at least one prepared source frame before holding a short source."""
+    if frame_checks is not None:
+        main = graph.label("vsrc")
+        sample = graph.label("vchecksrc")
+        check = graph.label("vcheck")
+        # Validate the exact prepared frames used by the edit, not a metadata
+        # approximation or a separately decoded source. Only one frame is
+        # sent to the null muxer; the normal branch retains its original PTS.
+        graph.add(f"[{label}]split=2[{main}][{sample}]")
+        graph.add(f"[{sample}]trim=end_frame=1,setpts=PTS-STARTPTS[{check}]")
+        frame_checks.append(check)
+        label = main
     out = graph.label("vf")
     graph.add(
         f"[{label}]tpad=stop_mode=clone:stop={frame_count},trim=end_frame={frame_count},"
         f"setpts=N/({fps:.4f}*TB),fps={fps:.4f},format=yuv420p,setsar=1,settb=AVTB[{out}]"
     )
     return out
+
+
+def _frame_check_maps(labels: list[str]) -> list[str]:
+    return [value for label in labels for value in ("-map", f"[{label}]")]
+
+
+def _frame_check_flags(labels: list[str]) -> list[str]:
+    # The canvas can make the final video nonempty even when a source is
+    # absent. A mapped one-frame check must also produce an output packet.
+    return ["-abort_on", "empty_output_stream"] if labels else []
 
 
 def _concat_visual_cuts(graph: _Graph, labels: list[str], fps: float) -> str:
@@ -333,6 +365,7 @@ def compile_timeline(
     loudnorm_suffix: str = "",
     burn_text: bool = True,
     materialize_sidecars: bool = True,
+    prepare_loudnorm: bool = False,
 ) -> CompiledGraph:
     project = timeline.project
     width, height, fps = _canvas_for(project, preview)
@@ -353,6 +386,7 @@ def compile_timeline(
     headroom = 2 if preview else 3
     graph = _Graph()
     inputs: list[str] = []
+    frame_checks: list[str] = []
 
     def add_file_input(path: Path, extra: list[str] | None = None) -> int:
         if extra:
@@ -408,7 +442,10 @@ def compile_timeline(
                 preview=preview,
                 headroom=headroom,
             )
-            label = _fit_span_frames(graph, label, end_frame - start_frame, fps)
+            label = _fit_span_frames(
+                graph, label, end_frame - start_frame, fps,
+                frame_checks=frame_checks if clip.type in {"video", "image"} else None,
+            )
             span = _VisualSpan(grid_item, start_frame, end_frame, label)
             if runs and start_frame <= runs[-1][-1].end_frame:
                 runs[-1].append(span)
@@ -458,7 +495,10 @@ def compile_timeline(
                 preview=preview,
                 headroom=headroom,
             )
-            prepared = _fit_span_frames(graph, prepared, end_frame - start_frame, fps)
+            prepared = _fit_span_frames(
+                graph, prepared, end_frame - start_frame, fps,
+                frame_checks=frame_checks if clip.type in {"video", "image"} else None,
+            )
             x = "0" if clip.x is None else f"{clip.x:.2f}"
             y = "0" if clip.y is None else f"{clip.y:.2f}"
             program_label = _overlay_span(
@@ -516,6 +556,7 @@ def compile_timeline(
     graph.add(f"[{program_label}]format=yuv420p[{video_out}]")
 
     audio_inputs: list[AudioInput] = []
+    audio_only_inputs: list[str] = []
     for track in timeline.tracks_of("audio"):
         for item in track.clips:
             if item.clip.type != "audio" or not item.clip.src:
@@ -525,6 +566,7 @@ def compile_timeline(
             path = resolve_asset(timeline.project_dir, item.clip.src)
             index = add_file_input(path)
             audio_inputs.append(AudioInput(index=index, clip=item))
+            audio_only_inputs.extend(["-i", str(path)])
 
     audio_filters, audio_label = build_audio_graph(
         timeline,
@@ -538,13 +580,18 @@ def compile_timeline(
     filter_complex = graph.dump()
     preset = "ultrafast" if preview else "medium"
     crf = "28" if preview else "18"
+    # Keep the deliverable as the last output. The extra mapped streams are
+    # validation-only and go to a null muxer, never to the exported MP4.
+    check_output = [*_frame_check_maps(frame_checks), "-f", "null", "-"] if frame_checks else []
     args = [
         which_ffmpeg(),
         "-y",
         "-hide_banner",
+        *_frame_check_flags(frame_checks),
         *inputs,
         "-filter_complex",
         filter_complex,
+        *check_output,
         "-map",
         f"[{video_out}]",
         "-map",
@@ -573,6 +620,21 @@ def compile_timeline(
         f"{program_duration:.6f}",
         str(output),
     ]
+    measurement_args = None
+    if prepare_loudnorm and project.audio.normalize and audio_inputs:
+        # Reuse the selected clips, encoded program clock, and mix builder.
+        # Only input numbers change: the measurement opens no visual inputs.
+        measure_filters, measure_label = build_audio_graph(
+            timeline,
+            [AudioInput(index=index, clip=item.clip) for index, item in enumerate(audio_inputs)],
+            mix=project.audio,
+            loudnorm_suffix=loudnorm_measure_suffix(),
+        )
+        measurement_args = [
+            args[0], "-y", "-hide_banner", *audio_only_inputs,
+            "-filter_complex", ";".join(measure_filters),
+            "-map", f"[{measure_label}]", "-f", "null", "-",
+        ]
     compiled = CompiledGraph(
         args=args,
         filter_complex=filter_complex,
@@ -584,6 +646,10 @@ def compile_timeline(
         inputs=inputs,
         titles_ass=titles_path,
         subtitles_ass=sub_path,
+        frame_checks=frame_checks,
+        video_label=video_out,
+        audio_label=audio_label,
+        measurement_args=measurement_args,
     )
     compiled.command = format_command(args)
     return compiled
@@ -610,28 +676,9 @@ def compile_project(
 
 
 def _measure_loudnorm(compiled: CompiledGraph) -> dict[str, str] | None:
-    args = compiled.args[:]
-    # Replace the output tail with a null muxer measurement pass.
-    try:
-        map_index = args.index("-map")
-    except ValueError:
+    if compiled.measurement_args is None:
         return None
-    measure_args = [
-        which_ffmpeg(),
-        "-y",
-        "-hide_banner",
-        *compiled.inputs,
-        "-filter_complex",
-        compiled.filter_complex,
-        "-map",
-        args[map_index + 1],
-        "-map",
-        args[map_index + 3],
-        "-f",
-        "null",
-        "-",
-    ]
-    result = run_command(measure_args, check=False)
+    result = run_command(compiled.measurement_args, check=False)
     if result.returncode != 0:
         raise RenderError((result.stderr or "").strip() or "FFmpeg loudness measurement failed")
     return parse_loudnorm_stats(result.stderr or "")
@@ -696,14 +743,17 @@ def render_project(
             work_dir=work_dir,
             burn_text=not post,
             materialize_sidecars=False,
+            prepare_loudnorm=use_two_pass,
         )
         compiled.command = (
             "# Plan only: temporary paths and sidecars have not been created.\n"
             + compiled.command
             + f"\n# Publish completed output to {str(output_path)!r}."
         )
-        if use_two_pass:
-            compiled.command += "\n# Two-pass loudness measurement deferred; measured values not available."
+        if compiled.measurement_args is not None:
+            compiled.command += "\n# Two-pass loudness measurement deferred (audio only); measured values not available."
+        elif use_two_pass:
+            compiled.command += "\n# No audio clips in the program; no loudness measurement required."
         if post:
             compiled.command += (
                 f"\n# CPU look/weather and text overlay pass deferred: look={project.look or 'none'} "
@@ -721,21 +771,13 @@ def render_project(
             preview=preview,
             work_dir=work_dir,
             burn_text=not post,
+            prepare_loudnorm=use_two_pass,
         )
 
-        if use_two_pass:
-            # The first compile materialized this run's title/subtitle files.
-            # Keep those same paths and contents for both audio passes.
-            measured_graph = compile_timeline(
-                timeline,
-                output=compose_output,
-                preview=preview,
-                work_dir=work_dir,
-                loudnorm_suffix=loudnorm_measure_suffix(),
-                burn_text=not post,
-                materialize_sidecars=False,
-            )
-            stats = _measure_loudnorm(measured_graph)
+        if compiled.measurement_args is not None:
+            # Measure only audio; the initial compile has already created
+            # this run's sidecars for the final composition.
+            stats = _measure_loudnorm(compiled)
             if stats:
                 compiled = compile_timeline(
                     timeline,

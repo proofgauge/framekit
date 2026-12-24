@@ -184,11 +184,12 @@ def validate_assets(timeline: Timeline) -> None:
     missing: list[str] = []
     for item in timeline.all_clips():
         src = item.clip.src
-        if not src:
-            continue
-        path = resolve_asset(timeline.project_dir, src)
-        if not path.exists():
-            missing.append(str(path))
+        if src:
+            path = resolve_asset(timeline.project_dir, src)
+            if not path.exists():
+                missing.append(str(path))
+        # A color clip may apply a LUT without a source file. Validate the
+        # declared LUT independently, including clips outside a hard duration.
         if item.clip.grade and item.clip.grade.lut:
             lut = resolve_asset(timeline.project_dir, item.clip.grade.lut)
             if not lut.exists():

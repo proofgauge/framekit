@@ -32,3 +32,18 @@ def test_cli_probe(assets_dir: Path, capsys) -> None:
     text = capsys.readouterr().out
     assert "video:" in text
     assert "1280x720" in text
+
+
+def test_validate_no_assets_requires_explicit_media_duration(tmp_path: Path, capsys) -> None:
+    recipe = {
+        "tracks": [{"id": "video", "type": "video", "clips": [
+            {"type": "video", "src": "missing.mp4"},
+        ]}],
+    }
+    path = write_project(tmp_path, recipe)
+    assert main(["validate", str(path), "--no-assets"]) == 1
+    assert "needs an explicit duration" in capsys.readouterr().err
+    recipe["tracks"][0]["clips"][0]["duration"] = 2
+    path = write_project(tmp_path, recipe)
+    assert main(["validate", str(path), "--no-assets"]) == 0
+    assert "OK" in capsys.readouterr().out

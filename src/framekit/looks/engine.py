@@ -150,6 +150,33 @@ def _church_byzantine(rgb: np.ndarray, ctx: LookContext) -> np.ndarray:
     return ops.s_curve(inked, contrast=1.08, lift=0.02)
 
 
+def _glass_cell_palette(rgb: np.ndarray, keys: np.ndarray) -> np.ndarray:
+    """Group RGB samples once instead of scanning the frame for every pane."""
+    flat = rgb.reshape(-1, 3).astype(np.float32)
+    key_flat = keys.reshape(-1)
+    palette = palettes.STAINED_GLASS.astype(np.float32)
+    if rgb.dtype != np.uint8:
+        # Keep the prior floating-input reduction behavior for direct callers.
+        out = np.zeros_like(flat)
+        for key in np.unique(key_flat):
+            mask = key_flat == key
+            mean = flat[mask].mean(axis=0)
+            out[mask] = palette[np.argmin(np.sum((palette - mean) ** 2, axis=1))]
+        return out.reshape(rgb.shape).astype(np.uint8)
+
+    _, inverse = np.unique(key_flat, return_inverse=True)
+    counts = np.bincount(inverse)
+    # UInt8 sums for the bounded-size glass cells are exactly representable;
+    # retain float32 means and the original first-palette tie behavior.
+    means = np.column_stack([
+        np.bincount(inverse, weights=flat[:, channel]) / counts
+        for channel in range(3)
+    ]).astype(np.float32)
+    distances = np.sum((means[:, None, :] - palette[None, :, :]) ** 2, axis=2)
+    colors = palettes.STAINED_GLASS[np.argmin(distances, axis=1)]
+    return colors[inverse].reshape(rgb.shape)
+
+
 def _church_stained_glass(rgb: np.ndarray, ctx: LookContext) -> np.ndarray:
     height, width = rgb.shape[:2]
     cell = 10 if ctx.preview else 14
@@ -160,17 +187,7 @@ def _church_stained_glass(rgb: np.ndarray, ctx: LookContext) -> np.ndarray:
     cid_x = np.floor(warp_x / cell).astype(np.int32)
     cid_y = np.floor(warp_y / cell).astype(np.int32)
     keys = cid_y * (width // cell + 8) + cid_x
-    flat = rgb.reshape(-1, 3).astype(np.float32)
-    key_flat = keys.reshape(-1)
-    out = np.zeros_like(flat)
-    for key in np.unique(key_flat):
-        mask = key_flat == key
-        mean = flat[mask].mean(axis=0)
-        snapped = palettes.STAINED_GLASS[
-            np.argmin(np.sum((palettes.STAINED_GLASS.astype(np.float32) - mean) ** 2, axis=1))
-        ]
-        out[mask] = snapped
-    mosaic = out.reshape(rgb.shape).astype(np.uint8)
+    mosaic = _glass_cell_palette(rgb, keys)
     # Lead came: cell borders.
     border = np.zeros((height, width), dtype=np.float32)
     border[:, 1:] = np.maximum(border[:, 1:], (keys[:, 1:] != keys[:, :-1]).astype(np.float32))

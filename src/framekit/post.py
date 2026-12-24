@@ -11,7 +11,7 @@ from typing import BinaryIO
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from framekit.delivery import require_output, staged_delivery
+from framekit.delivery import check_output_target, require_output, staged_delivery
 from framekit.errors import ProbeError, RenderError
 from framekit.ffmpeg import ffprobe_json, run_command, which_ffmpeg
 from framekit.looks.engine import LOOK_NAMES, LookContext, apply_look, normalize_look
@@ -30,13 +30,6 @@ def _close_pipe(pipe: object | None) -> None:
     close = getattr(pipe, "close", None)
     if callable(close):
         close()
-
-
-def _finish_process(proc: subprocess.Popen[bytes]) -> None:
-    _close_pipe(proc.stdin)
-    _close_pipe(proc.stdout)
-    _close_pipe(proc.stderr)
-    proc.wait()
 
 
 def load_rgb(path: str | Path) -> np.ndarray:
@@ -77,7 +70,9 @@ def process_image(
     weather: WeatherSpec | None = None,
     preview: bool = False,
 ) -> Path:
-    rgb = load_rgb(src)
+    source, dest_path = Path(src), Path(dest)
+    check_output_target(dest_path, [source])
+    rgb = load_rgb(source)
     out = process_frame(
         rgb,
         look=look,
@@ -85,9 +80,8 @@ def process_image(
         look_ctx=LookContext(preview=preview),
         weather_ctx=WeatherContext(),
     )
-    dest_path = Path(dest)
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    save_rgb(dest_path, out)
+    with staged_delivery(dest_path, [source]) as (_, final_stage):
+        save_rgb(final_stage, out)
     return dest_path
 
 
@@ -177,6 +171,24 @@ def _abort_children(*processes: subprocess.Popen[bytes] | None) -> int:
                     _close_pipe(getattr(pipe, "raw", None))
                 _close_pipe(pipe)
     return unreaped
+
+
+def _write_rgb_frame(pipe: BinaryIO, rgb: np.ndarray, width: int, height: int) -> None:
+    if rgb.shape != (height, width, 3) or rgb.dtype != np.uint8:
+        raise RenderError("Look/weather output is not one RGB24 frame")
+    if pipe.write(rgb.tobytes()) != width * height * 3:
+        raise RenderError("Incomplete write to look/weather encoder")
+
+
+def _recover_failed_media(
+    exc: BaseException, description: str, *processes: subprocess.Popen[bytes] | None,
+) -> None:
+    unreaped = _abort_children(*processes)
+    failure = RenderError(f"{description}: {exc}") if isinstance(exc, (OSError, ValueError)) else exc
+    if unreaped:
+        failure.add_note(f"Could not confirm exit of {unreaped} media child process(es)")
+    if failure is not exc:
+        raise failure from exc
 
 
 def _process_video_into(
@@ -301,10 +313,7 @@ def _process_video_into(
                         seed=seed + 11,
                     ),
                 )
-                if processed.shape != (height, width, 3) or processed.dtype != np.uint8:
-                    raise RenderError("Look/weather output is not one RGB24 frame")
-                if encoder.stdin.write(processed.tobytes()) != frame_bytes:
-                    raise RenderError("Incomplete write to look/weather encoder")
+                _write_rgb_frame(encoder.stdin, processed, width, height)
                 frame_index += 1
 
             # Normal EOF: close the frame pipes, allow both children to finish,
@@ -323,14 +332,7 @@ def _process_video_into(
                 raise RenderError(f"Look/weather pass produced no frames for {source}")
             require_output(dest_path)
         except BaseException as exc:
-            unreaped = _abort_children(decoder, encoder)
-            if isinstance(exc, (OSError, ValueError)):
-                failure = RenderError(f"Look/weather frame processing failed: {exc}")
-                if unreaped:
-                    failure.add_note(f"Could not confirm exit of {unreaped} media child process(es)")
-                raise failure from exc
-            if unreaped:
-                exc.add_note(f"Could not confirm exit of {unreaped} media child process(es)")
+            _recover_failed_media(exc, "Look/weather frame processing failed", decoder, encoder)
             raise
     return dest_path
 
@@ -366,70 +368,86 @@ def process_image_sequence(
 ) -> Path:
     if not frames:
         raise RenderError("Image sequence is empty")
-    first = load_rgb(frames[0])
+    if not np.isfinite(fps) or fps <= 0 or float(f"{fps:.4f}") <= 0:
+        raise RenderError("Image-sequence frame rate must be positive and finite")
+    sources, dest_path = [Path(frame) for frame in frames], Path(dest)
+    check_output_target(dest_path, sources)
+    first = load_rgb(sources[0])
     height, width = first.shape[:2]
     width, height = _even(width), _even(height)
-    dest_path = Path(dest)
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    if width <= 0 or height <= 0:
+        raise RenderError("Image sequence requires a first frame at least 2 by 2 pixels")
     ffmpeg = which_ffmpeg()
-    encoder = subprocess.Popen(
-        [
-            ffmpeg,
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-s",
-            f"{width}x{height}",
-            "-r",
-            f"{fps:.4f}",
-            "-i",
-            "-",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast" if preview else "medium",
-            "-crf",
-            "20",
-            "-pix_fmt",
-            "yuv420p",
-            str(dest_path),
-        ],
-        stdin=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    assert encoder.stdin is not None
-    duration = len(frames) / max(fps, 1e-3)
-    try:
-        for index, frame_path in enumerate(frames):
-            rgb = load_rgb(frame_path)
-            if rgb.shape[1] != width or rgb.shape[0] != height:
-                rgb = np.asarray(
-                    Image.fromarray(rgb).resize((width, height), Image.Resampling.BICUBIC),
-                    dtype=np.uint8,
+    duration = len(sources) / max(fps, 1e-3)
+
+    with staged_delivery(dest_path, sources) as (work_dir, final_stage):
+        encoder: subprocess.Popen[bytes] | None = None
+        with tempfile.TemporaryFile(mode="w+b", dir=work_dir) as encoder_log:
+            try:
+                encoder = subprocess.Popen(
+                    [
+                        ffmpeg,
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "rawvideo",
+                        "-pix_fmt",
+                        "rgb24",
+                        "-s",
+                        f"{width}x{height}",
+                        "-r",
+                        f"{fps:.4f}",
+                        "-i",
+                        "-",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast" if preview else "medium",
+                        "-crf",
+                        "20",
+                        "-pix_fmt",
+                        "yuv420p",
+                        str(final_stage),
+                    ],
+                    stdin=subprocess.PIPE,
+                    stderr=encoder_log,
                 )
-            time = index / max(fps, 1e-3)
-            processed = process_frame(
-                rgb,
-                look=look,
-                weather=weather,
-                look_ctx=LookContext(frame_index=index, time=time, seed=seed, preview=preview),
-                weather_ctx=WeatherContext(frame_index=index, time=time, duration=duration, seed=seed + 11),
-            )
-            encoder.stdin.write(processed.tobytes())
-    finally:
-        encoder_err = b""
-        _close_pipe(encoder.stdin)
-        if encoder.stderr is not None:
-            encoder_err = encoder.stderr.read()
-        _finish_process(encoder)
-    if encoder.returncode != 0:
-        err = encoder_err.decode("utf-8", "replace")
-        raise RenderError(err or "Image-sequence encode failed")
+                if encoder.stdin is None:
+                    raise RenderError("Could not open image-sequence encoder pipe")
+                for index, frame_path in enumerate(sources):
+                    rgb = first if index == 0 else load_rgb(frame_path)
+                    if index == 0:
+                        del first
+                    if rgb.shape[1] != width or rgb.shape[0] != height:
+                        rgb = np.asarray(
+                            Image.fromarray(rgb).resize((width, height), Image.Resampling.BICUBIC),
+                            dtype=np.uint8,
+                        )
+                    time = index / max(fps, 1e-3)
+                    processed = process_frame(
+                        rgb,
+                        look=look,
+                        weather=weather,
+                        look_ctx=LookContext(frame_index=index, time=time, seed=seed, preview=preview),
+                        weather_ctx=WeatherContext(
+                            frame_index=index, time=time, duration=duration, seed=seed + 11,
+                        ),
+                    )
+                    _write_rgb_frame(encoder.stdin, processed, width, height)
+                _close_pipe(encoder.stdin)
+                status = encoder.wait()
+                if status != 0:
+                    raise RenderError(f"Image-sequence encode failed (exit {status}): {_log_tail(encoder_log)}")
+            except BaseException as exc:
+                _recover_failed_media(exc, "Image-sequence processing failed", encoder)
+                raise
+
+        # This API delivers one file, not an image pattern or playlist and
+        # its segments. Never publish a lone manifest from a private stage.
+        if any(path != final_stage for path in work_dir.iterdir()):
+            raise RenderError("Image-sequence look requires a single-file output format")
     return dest_path
 
 
@@ -440,7 +458,9 @@ def render_contact_sheet(
     weather: WeatherSpec | None = None,
     tile_width: int = 240,
 ) -> Path:
-    rgb = load_rgb(src)
+    source, dest_path = Path(src), Path(dest)
+    check_output_target(dest_path, [source])
+    rgb = load_rgb(source)
     height, width = rgb.shape[:2]
     scale = tile_width / max(width, 1)
     tile_height = max(16, int(round(height * scale)))
@@ -475,9 +495,8 @@ def render_contact_sheet(
         y = row * (tile_height + label_h)
         sheet.paste(tile, (x, y))
         draw.text((x + 6, y + tile_height + 4), labels[index], fill=(236, 230, 214), font=font)
-    dest_path = Path(dest)
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(dest_path)
+    with staged_delivery(dest_path, [source]) as (_, final_stage):
+        sheet.save(final_stage)
     return dest_path
 
 

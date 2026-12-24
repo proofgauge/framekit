@@ -190,7 +190,15 @@ def test_loudness_measurement_and_final_encode_share_rounded_clock(
     def measure(graph: compose.CompiledGraph) -> dict[str, str]:
         phases.append("measure")
         _clock_assertions(graph, project_dir)
-        assert "print_format=json" in graph.filter_complex
+        args = graph.measurement_args
+        assert args is not None and args.count("-map") == 1
+        assert args[args.index("-map") + 1] == "[aout]"
+        filters = args[args.index("-filter_complex") + 1]
+        assert "print_format=json" in filters
+        assert "[vout]" not in filters and "ass=filename=" not in filters
+        ends = re.findall(r"atrim=0:([0-9.]+)", filters)
+        assert ends and all(float(end) == pytest.approx(END) for end in ends)
+        assert "atrim=start_sample=12000" in filters and "adelay=1400|1400" in filters
         assert output.read_bytes() == b"old delivery"
         assert graph.subtitles_ass is not None
         payload = graph.subtitles_ass.read_bytes()

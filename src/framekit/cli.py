@@ -72,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     validate = sub.add_parser("validate", help="Validate project JSON/YAML, schema, and assets")
     validate.add_argument("project", type=Path)
-    validate.add_argument("--no-assets", action="store_true", help="Skip asset existence checks")
+    validate.add_argument("--no-assets", action="store_true", help="Skip asset checks and media probing; explicit audio/video durations are required")
 
     probe = sub.add_parser("probe", help="Inspect a media file with ffprobe")
     probe.add_argument("media", type=Path)
@@ -81,7 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
     presets = sub.add_parser("presets", help="List grade, look, aspect, transition, and template presets")
     presets.add_argument("--json", action="store_true", dest="as_json")
 
-    look = sub.add_parser("look", help="Apply a look and weather pass to a video or image sequence")
+    look = sub.add_parser("look", help="Apply a look or weather pass to a still, video, or image sequence")
     look.add_argument("inputs", nargs="+", type=Path)
     look.add_argument("-o", "--output", type=Path, required=True)
     look.add_argument("--fps", type=float, default=24.0)

@@ -17,7 +17,7 @@ Brand: **proofgauge** · License: **MIT**
 ## Install
 
 ```bash
-git clone <this-repo> framekit
+git clone https://github.com/proofgauge/framekit.git framekit
 cd framekit
 python -m pip install -e .
 framekit --version
@@ -32,6 +32,7 @@ framekit preview examples/slideshow.json -o preview.mp4
 framekit render examples/slideshow.json -o out.mp4
 framekit render examples/slideshow.json -o out.mp4 --dry-run
 framekit probe out.mp4
+framekit look examples/assets/photo_a.png --look ukiyoe -o ukiyoe.png
 framekit look-sheet examples/assets/photo_a.png -o looks.png
 framekit render examples/looks_rain.yaml --look oil-baroque -o baroque-rain.mp4
 ```
@@ -45,7 +46,11 @@ available. The printed command is informational rather than a standalone script.
 
 Each real `render` or `preview` stages its intermediate files in a unique temporary
 directory next to the requested output. Only files from that run supply its titles
-and subtitles; the audio measurement and application passes reuse those files.
+and subtitles; the loudness measurement uses only the selected audio inputs and
+the same program-duration mix as the final composition. It does not decode
+visual-only inputs or render text. Projects without audio clips in the encoded
+program skip measurement and still produce a stereo silent track. The final
+composition reuses the current run's sidecar files.
 When all processing steps report success and the staged output is nonempty,
 it replaces the destination. Failures detected before successful replacement leave
 an existing delivery intact; temporary-directory cleanup may fail after replacement.
@@ -66,8 +71,17 @@ duration, original timestamps, intended alternate stream choice, or visual quali
 that exits successfully but supplies fewer whole frames than expected is not
 detected by these checks. The video look still assigns a constant output rate
 from probed metadata; variable-rate input and exact audio/video synchronization
-require separate verification. Still-image, image-sequence and contact-sheet
-delivery behavior is not changed by the direct-video guard.
+require separate verification.
+
+Still-image `look`, `look-sheet`, and image-sequence-to-video `look` also protect
+all declared inputs and stage their output in the same destination filesystem.
+The image sequence encodes one complete RGB frame per input in order and requires
+a successful encoder exit before publishing. If loading, processing, encoding, or
+saving fails, an existing delivery is not replaced. The final filename retains
+its output suffix for the requested encoder or image format. Image-sequence look
+delivers a single video file, not a multi-file image pattern or playlist with
+segments. If encoding creates auxiliary files in the private stage, the run is
+rejected rather than publishing only part of the result.
 
 The `render_project` return value records the compiled composition: its `work_dir`,
 `args`, `command`, and sidecar paths refer to the temporary stage removed on normal
@@ -78,8 +92,23 @@ files as before, without executing the full render pipeline.
 The look sheet is a low-resolution draft. These post looks approximate certain color,
 contrast, contour, and texture effects; they do not reconstruct historical composition,
 lighting geometry, paint layers, or printmaking. Inspect full-resolution renders and
-see [the reference observations](docs/look-reference-notes.md) and the
+see [the reference observations](docs/look-reference-notes.md), [stained-glass reference and CPU gate](docs/stained-glass-quality.md), and the
 [visual quality review gate](docs/visual-quality-reference.md).
+
+## Offline planning and grade sketch
+
+Open [previewer.html](src/framekit/web/previewer.html) from the local checkout,
+select a project JSON and optionally a still, then edit the recipe and leave
+the field to refresh. Use the five grade sliders to sketch the appearance.
+**Use shown grade values in JSON** explicitly copies those five numeric values
+to the local JSON editor; it does not overwrite a file. Save or copy the edited
+recipe yourself before running `framekit validate` and `framekit preview` or
+`render`. The HTML canvas is a fixed-size sketch with different grade math
+from FFmpeg; it is not the rendered video. See [the previewer guide](docs/previewer.md).
+
+For recipes without local assets, `framekit validate project.json --no-assets`
+checks the schema and nominal timeline without probing media. Video/audio
+clips then require explicit durations. A real render still requires the assets.
 
 ## Minimal project
 

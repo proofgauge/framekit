@@ -1,0 +1,17 @@
+# Stained-glass look: reference and CPU gate
+
+## Actual reference observations
+
+The Metropolitan Museum of Art's illustrated [Let's Look at Stained Glass](https://www.metmuseum.org/de/-/media/files/learn/family%20map%20and%20guides/lets%20look%20at%20stained%20glass.pdf) spread (PDF page 2) was visually inspected on 2026-12-24. On the medieval Saint Vincent window (1244–47, 24.167a–k), dark came lines follow figure silhouettes and curved narrative medallions. The blue fields and red bands have a clear visual hierarchy; faces, garments and horses retain painted interior accents rather than being only grids of flat-colored tiles. On Tiffany Studios' Autumn Landscape (1923–24, 25.173), the irregular shapes track natural forms such as foliage, rocks and the stream; bright sky, blue distant ridges and warm autumn foliage maintain layered depth. Transmitted light varies markedly within pieces. See also the Met's [technical essay](https://www.metmuseum.org/it/essays/stained-glass-in-medieval-europe) on colored glass, painted details and lead cames.
+
+The current procedural look forms a warped regular grid and snaps each cell's mean RGB to the fixed palette before adding dark cell borders. It is a stylized mosaic, not a reconstruction of stained-glass craft or historically accurate optics. No museum image is bundled or copied. A future visual improvement should separate silhouette-driven pane geometry, painted interior detail and transmitted-light variation; inspect real artifact references at full-frame and detail scales rather than adding arbitrary grain.
+
+## CPU correction
+
+The original implementation scanned a whole frame for each unique pane to compute a mean and assign a palette entry. The grouped implementation obtains inverse cell IDs once, reduces RGB by cell and gathers the chosen palette entries. It preserves the same geometry, seed, palette, tie order and border treatment. The exact comparison tests use uint8 fixtures and a retained previous-algorithm oracle. Non-uint8 direct callers retain the previous reduction path. No change of visual style is claimed.
+
+A small CI diagnostic uses the existing synthetic fixture and reports previous/grouped cell-mapping wall time plus a bounded side-by-side source/output image. The image is not a real reference photograph and cannot establish aesthetic superiority. Timing on a shared runner is indicative only; no fixed speedup is guaranteed. Measure repeat runs at production resolution and compare decoded output on an authorized CPU environment before claiming production-scale performance.
+
+## Observed diagnostic (2026-12-24)
+
+The 3.11/3.12 CI candidate's initial [run 51581568300](https://github.com/proofgauge/framekit/actions/runs/51581568300) produced a public test-plate contact image. The source was a smooth colored gradient and the rendered half was a regular dark warped grid with abrupt green/purple/orange/yellow palette regions. In contrast to the museum windows above, it has no silhouette-driven panes or painted interior details; this diagnostic confirms the style limit rather than an artistic reconstruction. The measured cell-mapping sample from job 159424627597 was about 30.7 ms for the old mask loop and 1.36 ms for grouping, on a 256×144 input. This is one shared-runner sample, not an end-to-end or production-resolution speed guarantee. The subsequent tie-test revision does not alter the renderer; verify its exact CI independently.
