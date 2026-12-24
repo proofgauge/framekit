@@ -110,15 +110,21 @@ def _canvas_for(project: Project, preview: bool) -> tuple[int, int, float]:
 
 
 def _fit_filters(width: int, height: int, fit: str, background: str) -> list[str]:
+    # Plan both square-pixel dimensions from the input display aspect ratio,
+    # not its storage raster: simply setting SAR=1 after the old scale/crop
+    # distorted anamorphic sources. Round to even pixels for 4:2:0 output.
+    # This uses the existing single scale pass and the long-supported DAR
+    # expression (rather than requiring a newer scale reset_sar option).
+    limit = "min" if fit == "contain" else "max"
+    dar = "if(gt(dar,0),dar,a)"
+    scaled_w = f"max(2,2*round({limit}({width},{height}*({dar}))/2))"
+    scaled_h = f"max(2,2*round({limit}({height},{width}/({dar}))/2))"
+    filters = [f"scale=w='{scaled_w}':h='{scaled_h}'", "setsar=1"]
     if fit == "contain":
-        return [
-            f"scale={width}:{height}:force_original_aspect_ratio=decrease",
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={_hex_color(background)}",
-        ]
-    return [
-        f"scale={width}:{height}:force_original_aspect_ratio=increase",
-        f"crop={width}:{height}",
-    ]
+        filters.append(f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={_hex_color(background)}")
+    else:
+        filters.append(f"crop={width}:{height}")
+    return filters
 
 
 def _prepare_visual_clip(
@@ -158,25 +164,21 @@ def _prepare_visual_clip(
         use_camera = clip.camera is not None and not is_static(clip.camera) and clip.fit == "cover"
         if use_camera:
             # zoompan uses d=1 (one output frame per input frame) at the
-            # output rate. Put a moving video's trimmed source on that rate
+            # output rate. Put a camera-treated video's trimmed source on that rate
             # first so decoding a different source FPS does not retime it.
             # Images already enter through a loop at the output frame rate.
             if clip.type == "video":
                 chain.append(f"fps={fps:.4f}")
             hw, hh = width * headroom, height * headroom
-            chain.extend(
-                [
-                    f"scale={hw}:{hh}:force_original_aspect_ratio=increase",
-                    f"crop={hw}:{hh}",
-                    "setsar=1",
-                    camera_zoompan_filter(
-                        clip.camera,  # type: ignore[arg-type]
-                        width=width,
-                        height=height,
-                        fps=fps,
-                        duration=duration,
-                    ),
-                ]
+            chain.extend(_fit_filters(hw, hh, "cover", background))
+            chain.append(
+                camera_zoompan_filter(
+                    clip.camera,  # type: ignore[arg-type]
+                    width=width,
+                    height=height,
+                    fps=fps,
+                    duration=duration,
+                )
             )
         else:
             chain.extend(_fit_filters(width, height, clip.fit, background))

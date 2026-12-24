@@ -27,21 +27,24 @@ framekit render recipe.yaml --look cinema -o out.mp4
 | `church-fresco` | Warm plaster, faded mineral pigments, fresco tooth |
 | `church-byzantine` | Gold-leaf glaze, iconic flats, dark contours |
 | `church-stained-glass` | Leaded jewel mosaic |
+| `church-stained-glass-articulated` | **Experimental:** source-guided panes and local light/detail (see [quality gate](stained-glass-quality.md#articulated-look-experiment)) |
 | `renaissance-sanguine` | Red-chalk tone, cross-hatching, laid paper |
 | `dessin-charcoal` | Graphite/charcoal hatching and crisp contours |
-| `ukiyoe` | Flat mineral quantization, sumi outlines, washi grain |
+| `ukiyoe` | Flat mineral quantization, source-color-guided ink, washi grain |
 | `pointillism` | Seurat-style stippled dots |
 | `watercolor` | Soft wash, wet-edge pooling, cold-press paper |
 | `illustration` | Cel quantization and ink contours |
 
 Palettes are original numeric studies of material families. framekit does not ship scanned masterworks, pickle caches, or third-party style scripts.
 
+The ukiyo-e contour experiment changes ink placement: it now follows local source RGB boundaries rather than boundaries introduced by quantization. Palette values, wash, texture and ink color/strength are unchanged. It can suppress false contour marks on smooth gradients, but cannot infer an artist's intended linework, guaranteed noise rejection, or calibrated pigment behavior. See the experiment criteria in [reference notes](look-reference-notes.md).
+
 These are procedural post-processing looks, not recreations of historical
 painting or printing methods. The input's lighting, perspective, layout, and
 subject shape remain decisive. Color quantization uses squared RGB distance,
 not a perceptual or pigment model. Preview/contact-sheet images are small
 drafts; inspect the full-resolution result before adopting a look. See the
-[reference observations and validation status](look-reference-notes.md), including the [stained-glass reference and CPU gate](stained-glass-quality.md).
+[reference observations and validation status](look-reference-notes.md), including the [stained-glass reference and CPU gate](stained-glass-quality.md) and [stable local tone filter](stable-tone-filter.md).
 
 ## Recipe YAML
 

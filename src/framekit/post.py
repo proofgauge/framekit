@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
 from contextlib import suppress
@@ -522,7 +523,18 @@ def burn_text_overlays(
             opt += f":fontsdir={quote_filter_path(fontsdir)}"
         filters.append(opt)
     if not filters:
-        dest.write_bytes(src.read_bytes())
+        # With nothing to burn, preserve the existing video bytes and avoid a
+        # whole-file allocation. Same-file aliases already contain those bytes.
+        try:
+            if not src.is_file():
+                raise RenderError(f"Render copy source must be a regular file: {src}")
+            if dest.exists() and src.samefile(dest):
+                return dest
+            with staged_delivery(dest, [src]) as (_, final_stage):
+                with src.open("rb") as reader, final_stage.open("wb") as writer:
+                    shutil.copyfileobj(reader, writer, length=1024 * 1024)
+        except OSError as exc:
+            raise RenderError(f"Could not copy render to {dest}") from exc
         return dest
     args = [
         which_ffmpeg(),

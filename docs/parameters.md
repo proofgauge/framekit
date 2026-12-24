@@ -17,6 +17,9 @@ framekit projects are UTF-8 JSON or YAML recipes validated by `src/framekit/sche
 | `look` | look name | unset | Art-history look, see [looks.md](looks.md) |
 | `weather` | object | unset | `rain`, `wind_angle`, `wind_strength`, `wetness` |
 
+Output video uses even raster dimensions (odd requested dimensions round down
+by one pixel). Preview additionally applies its size/rate limits.
+
 ## Tracks
 
 Each track has `id`, `type` (`video`, `overlay`, `text`, `audio`), and `clips`.
@@ -97,13 +100,25 @@ constant frame rate, raster, pixel format and time base
 }
 ```
 
-`x` / `y` are normalized crop centers. `zoom` is `>= 1`. Easing is `linear`, `ease-in-out`, or `cubic`. Optional `keyframes` use normalized `t` from 0 to 1.
+`x` / `y` are normalized crop centers within the center-cropped, cover-fit
+source. `zoom` is `>= 1`; the crop window is clamped to the fitted image.
+Easing is `linear`, `ease-in-out`, or `cubic`. Optional `keyframes` use
+normalized `t` from 0 to 1. A non-static camera with identical poses and zoom
+above 1 still applies its requested fixed crop. Explicit `type: static` and
+`fit: contain` bypass the camera transform.
 
-For a video with a moving cover-fit camera, the trimmed source is resampled
+Both cover and contain fit according to the input display aspect ratio,
+including known non-square sample aspect ratios (anamorphic video), before
+composing square-pixel output. Cover center-crops; contain letterboxes using
+the project background. Intermediate scaled dimensions round to even pixels,
+so the ratio is subject to raster rounding.
+
+For a video using a cover-fit camera transform, the trimmed source is resampled
 to the output frame rate before the one-output-frame-per-input-frame zoompan
 operation. This preserves source-time playback when source and output FPS
 differ; frames may be duplicated or dropped on the frame grid, not sped up
-or slowed down. Image-loop and static-camera paths remain unchanged.
+or slowed down. Image loops already supply frames at the output rate;
+no-camera and explicit static paths need no pre-zoompan resampling.
 See [FFmpeg zoompan](https://ffmpeg.org/ffmpeg-filters.html#zoompan).
 
 ### Text clips

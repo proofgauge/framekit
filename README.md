@@ -83,6 +83,13 @@ delivers a single video file, not a multi-file image pattern or playlist with
 segments. If encoding creates auxiliary files in the private stage, the run is
 rejected rather than publishing only part of the result.
 
+A post-render with no text overlays copies the existing video bytes in 1 MiB
+chunks instead of buffering the entire video or re-encoding it. The copy
+uses staged publication. For a direct no-text `burn_text_overlays` call, a
+destination already referring to the same regular file is a no-op; unrelated
+destination symlinks are rejected, as are missing or empty copy sources for
+a distinct destination. This is a byte copy, not a media validity check.
+
 The `render_project` return value records the compiled composition: its `work_dir`,
 `args`, `command`, and sidecar paths refer to the temporary stage removed on normal
 completion and cannot be replayed as-is. Use `compile_project` with an explicit

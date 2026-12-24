@@ -82,11 +82,14 @@ def _channel_expr(frames: list[CameraKeyframe], attr: str, progress: str) -> str
 
 
 def is_static(move: CameraMove | None) -> bool:
+    """Whether the renderer can omit the camera transform entirely."""
     if move is None or move.type == "static":
         return True
     frames = _sorted_keyframes(move)
     first = frames[0]
-    return all(
+    # A constant nonidentity zoom still requests a crop. Bypass only poses
+    # with no magnification, retaining the explicit static-camera contract.
+    return abs(first.zoom - 1.0) < 1e-6 and all(
         abs(frame.x - first.x) < 1e-6
         and abs(frame.y - first.y) < 1e-6
         and abs(frame.zoom - first.zoom) < 1e-6

@@ -19,30 +19,34 @@ def luminance(rgb: np.ndarray) -> np.ndarray:
     return rgb[..., 0] * 0.2126 + rgb[..., 1] * 0.7152 + rgb[..., 2] * 0.0722
 
 
+def _blur_axis(image: np.ndarray, radius: int, axis: int) -> np.ndarray:
+    """Compute edge-padded sliding means in bounded strips.
+
+    Float64 prefixes avoid loss of local detail from subtracting large float32
+    summed-area values; each strip bounds temporary prefix memory.
+    """
+    moved = np.moveaxis(image, axis, 0)
+    out = np.empty(moved.shape, dtype=np.float32)
+    kernel = 2 * radius + 1
+    for start in range(0, moved.shape[1], 128):
+        stop = min(start + 128, moved.shape[1])
+        strip = moved[:, start:stop]
+        pad = [(radius, radius)] + [(0, 0)] * (strip.ndim - 1)
+        padded = np.pad(strip, pad, mode="edge")
+        prefix = np.empty((padded.shape[0] + 1, *padded.shape[1:]), dtype=np.float64)
+        prefix[0] = 0.0
+        np.cumsum(padded, axis=0, dtype=np.float64, out=prefix[1:])
+        values = prefix[kernel:] - prefix[:-kernel]
+        values /= kernel
+        out[:, start:stop] = values
+    return np.moveaxis(out, 0, axis)
+
+
 def box_blur(image: np.ndarray, radius: int) -> np.ndarray:
     if radius <= 0:
         return image
-    kernel = 2 * radius + 1
-    pad = [(radius, radius), (radius, radius)] + ([(0, 0)] if image.ndim == 3 else [])
-    padded = np.pad(image.astype(np.float32), pad, mode="edge")
-    # Integral image with a leading zero row/column so window sums keep HxW.
-    integral_pad = ((1, 0), (1, 0)) + (((0, 0),) if image.ndim == 3 else ())
-    integral = np.cumsum(np.cumsum(np.pad(padded, integral_pad, mode="constant"), axis=0), axis=1)
-    if image.ndim == 2:
-        total = (
-            integral[kernel:, kernel:]
-            - integral[:-kernel, kernel:]
-            - integral[kernel:, :-kernel]
-            + integral[:-kernel, :-kernel]
-        )
-        return total / float(kernel * kernel)
-    total = (
-        integral[kernel:, kernel:, :]
-        - integral[:-kernel, kernel:, :]
-        - integral[kernel:, :-kernel, :]
-        + integral[:-kernel, :-kernel, :]
-    )
-    return total / float(kernel * kernel)
+    horizontal = _blur_axis(image.astype(np.float32, copy=False), radius, axis=1)
+    return _blur_axis(horizontal, radius, axis=0)
 
 
 def sobel(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
