@@ -205,3 +205,29 @@ framekit render project.json -o out.mp4 --dry-run
 framekit probe out.mp4
 framekit presets
 ```
+
+## Source video frame rate
+
+The video look path decodes one RGB image per frame. Rebuilding its clock from
+a four-decimal approximation changes NTSC timing. The probe now selects the
+first positive finite rate from FFmpeg's `avg_frame_rate` and `r_frame_rate`.
+For example, `0/0` followed by `24000/1001` uses the latter. The public `fps`
+field stays numeric when a valid rate exists. Detailed stream reports also
+provide the reduced fraction as `frame_rate` when either field is present.
+
+A reported but unusable rate stops processing before encoding. Old probe
+records without either field retain the 30 fps fallback. This path produces
+a constant-rate output. It cannot reproduce individual variable-rate timestamps.
+
+### Regression check
+
+For each rate below, 60 frames of a 160×90 FFmpeg test pattern were passed
+through the default video post process. Frame counts were decoded and
+stream durations were read with ffprobe. The decoded RGB images were byte
+identical between the old and updated encodes on the same machine.
+
+| Input fps | Previous output fps | Updated output fps | Updated duration |
+| --- | --- | --- | --- |
+| 24000/1001 | 2997/125 | 24000/1001 | 2.5025 s |
+| 30000/1001 | 2997/100 | 30000/1001 | 2.002 s |
+| 24 | 24 | 24 | 2.5 s |

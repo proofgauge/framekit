@@ -101,6 +101,9 @@ def _video_size_from_stream(video: dict, path: Path) -> tuple[int, int, float]:
     if not video.get("width") or not video.get("height"):
         raise RenderError(f"No video dimensions in {path}")
     width, height = int(video["width"]), int(video["height"])
+    # Legacy probes without either rate field keep the historical default.
+    if "frame_rate" in video and video["frame_rate"] is None:
+        raise RenderError(f"Invalid video frame rate in {path}")
     fps = float(video.get("fps") or 30.0)
     if width <= 0 or height <= 0 or not np.isfinite(fps) or fps <= 0:
         raise RenderError(f"Invalid video dimensions or frame rate in {path}")
@@ -214,6 +217,9 @@ def _process_video_into(
             "normalize orientation into the pixels before applying a video look"
         )
     width, height, fps = _video_size_from_stream(video, source)
+    # Keep fractional input timestamps (e.g. 30000/1001) across the raw RGB pipe.
+    rate = video.get("frame_rate")
+    encoder_rate = rate if rate and "/" in rate else f"{fps:.4f}"
     duration = report.get("duration")
     if duration is None:
         duration = next(
@@ -259,7 +265,7 @@ def _process_video_into(
         "-s",
         f"{width}x{height}",
         "-r",
-        f"{fps:.4f}",
+        encoder_rate,
         "-i",
         "-",
     ]

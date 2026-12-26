@@ -83,6 +83,11 @@ delivers a single video file, not a multi-file image pattern or playlist with
 segments. If encoding creates auxiliary files in the private stage, the run is
 rejected rather than publishing only part of the result.
 
+When processing a constant-rate video, `look` passes the source fraction
+(e.g. `30000/1001`) through to FFmpeg. If the reported average is invalid,
+the nominal rate is tried next. See [frame rate handling](docs/parameters.md#source-video-frame-rate)
+for fallbacks and variable-rate limits.
+
 A post-render with no text overlays copies the existing video bytes in 1 MiB
 chunks instead of buffering the entire video or re-encoding it. The copy
 uses staged publication. For a direct no-text `burn_text_overlays` call, a
