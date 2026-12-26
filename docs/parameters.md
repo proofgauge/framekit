@@ -78,6 +78,22 @@ constant frame rate, raster, pixel format and time base
 
 ### Visual clips
 
+For an ungraded `image` clip with a static camera, the compiler checks the
+header of a local PNG or JPEG. If it identifies one picture, FFmpeg decodes
+and fits it once. The existing frame hold supplies the exact interval, including
+fades and overlay boundaries. A source with no decoded frames still fails the
+render. Framekit keeps the input loop for unrecognized headers, multi-frame
+images, paths containing `%`, per-clip grades (including animated grain), and
+camera transforms. Project-wide treatments still run on the composed timeline.
+
+In a local FFmpeg 7.1.5 comparison, a 12-second 1920×1080 edit at 24 fps
+used twelve generated PNGs and eleven half-second fades. Changing only the
+still input loop reduced FFmpeg CPU time from 81.63 s to 56.77 s in that
+run. Both MP4 files were byte-identical. This comparison preceded the separate
+audio timing change. Performance depends on the source, codec and filter graph.
+The regression tests compare decoded RGB for JPEG/PNG fades and overlays
+at 24 and 30000/1001 fps with the input loop forced on and off.
+
 | Field | Applies to | Notes |
 | --- | --- | --- |
 | `type` | all | `video`, `image`, `color`, `title`, `lower_third` |
@@ -154,6 +170,15 @@ compiler keeps the existing positive-delay rounding to the nearest millisecond
 (Python round, ties to even) and rounds the negative crop to a sample at the mix
 sample rate. These are timing resolutions, not a guarantee of bit-exact output
 through AAC encoding. Asset validation still checks all declared sources.
+
+With input audio and `normalize: false`, the limiter uses
+[`alimiter` latency compensation](https://ffmpeg.org/ffmpeg-filters.html#alimiter)
+to flush the last samples before trimming to program duration. With the default
+5 ms lookahead at 48 kHz, leaving compensation off delayed a test impulse by
+239 samples and discarded the tail. The PCM regression checks the first,
+middle and last impulse at five rates and with positive and negative offsets.
+Check `ffmpeg -h filter=alimiter` for the required `latency` option.
+The loudness-normalized path uses a separate filter.
 
 FFmpeg references: [adelay](https://ffmpeg.org/ffmpeg-filters.html#adelay),
 [atrim](https://ffmpeg.org/ffmpeg-filters.html#atrim),

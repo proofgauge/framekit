@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import math
 import tempfile
+import warnings
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from uuid import uuid4
+
+from PIL import Image
 
 from framekit.audio import (
     AudioInput,
@@ -126,6 +129,33 @@ def _fit_filters(width: int, height: int, fit: str, background: str) -> list[str
     else:
         filters.append(f"crop={width}:{height}")
     return filters
+
+
+def _visual_input_options(item: ResolvedClip, path: Path, fps: float) -> list[str]:
+    """Let the existing frame hold repeat an unchanging fitted still."""
+    clip = item.clip
+    if clip.type != "image":
+        return []
+    options = ["-framerate", f"{fps:.4f}", "-t", f"{item.duration:.6f}"]
+    # Never freeze a camera or per-frame grade. Identify single pictures by
+    # header so a multi-frame PNG or sequence keeps its original input clock.
+    if (
+        clip.grade is None
+        and is_static(clip.camera)
+        and path.suffix.lower() in {".png", ".jpg", ".jpeg"}
+        and "%" not in str(path)
+        and path.is_file()
+    ):
+        try:
+            with warnings.catch_warnings(), path.open("rb") as source:
+                warnings.simplefilter("error", Image.DecompressionBombWarning)
+                with Image.open(source, formats=("PNG", "JPEG")) as image:
+                    if image.format in {"PNG", "JPEG"} and getattr(image, "n_frames", 1) == 1:
+                        return options
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+            # This probe is optional. FFmpeg still owns decoding and validation.
+            pass
+    return ["-loop", "1", *options]
 
 
 def _prepare_visual_clip(
@@ -429,10 +459,7 @@ def compile_timeline(
             input_index = None
             if clip.src and clip.type in {"video", "image"}:
                 path = resolve_asset(timeline.project_dir, clip.src)
-                extra = None
-                if clip.type == "image":
-                    extra = ["-loop", "1", "-framerate", f"{fps:.4f}", "-t", f"{grid_item.duration:.6f}"]
-                input_index = add_file_input(path, extra)
+                input_index = add_file_input(path, _visual_input_options(grid_item, path, fps))
             label = _prepare_visual_clip(
                 graph,
                 grid_item,
@@ -482,10 +509,7 @@ def compile_timeline(
                 continue
             grid_item, start_frame, end_frame = gridded
             path = resolve_asset(timeline.project_dir, clip.src)
-            extra = None
-            if clip.type == "image":
-                extra = ["-loop", "1", "-framerate", f"{fps:.4f}", "-t", f"{grid_item.duration:.6f}"]
-            input_index = add_file_input(path, extra)
+            input_index = add_file_input(path, _visual_input_options(grid_item, path, fps))
             prepared = _prepare_visual_clip(
                 graph,
                 grid_item,

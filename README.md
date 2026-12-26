@@ -14,6 +14,10 @@ Brand: **proofgauge** · License: **MIT**
 - FFmpeg and ffprobe on `PATH` (libx264, AAC, libass, freetype)
 - Optional: Noto Sans JP / Noto Sans CJK for Japanese titles
 
+For audio mixes with `normalize: false`, use an FFmpeg build with the
+`alimiter` filter's `latency` option. Check with `ffmpeg -h filter=alimiter`.
+Compensating for the limiter's lookahead keeps cues on time through the last sample.
+
 ## Install
 
 ```bash
@@ -216,6 +220,11 @@ timeline. It checks stereo AAC, the sample rate and the timing of both streams.
 A failed verification returns an error and leaves the previous destination in place.
 Use this for unattended exports when the extra decode pass is affordable.
 See [verification limits](docs/parameters.md#verifying-an-mp4) for tolerances.
+
+For plain single-image PNG and JPEG clips, Framekit holds the fitted picture
+for the requested frame interval on video and overlay tracks. Per-clip grades,
+camera motion and multi-frame sources retain the original input loop.
+See [visual timing](docs/parameters.md#visual-clips) for the exact scope.
 
 ## Templates and docs
 
