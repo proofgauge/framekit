@@ -14,6 +14,10 @@ English: [README.md](README.md)
 - `PATH` 上の FFmpeg と ffprobe（libx264、AAC、libass、freetype）
 - 日本語タイトル用に Noto Sans JP / Noto Sans CJK があるとより確実です
 
+音声素材を使って `normalize: false` で書き出すときは、`ffmpeg -h filter=alimiter` で
+`latency` が使えることを確認してください。リミッターの先読みで効果音が遅れたり、
+音声の末尾が欠けたりする問題を防ぎます。
+
 ## インストール
 
 ```bash
@@ -155,6 +159,18 @@ framekit render hello.json -o hello.mp4
 - オフライン HTML [レシピの名目時間と静止画・グレードの簡易確認](docs/previewer.md): `src/framekit/web/previewer.html`（実レンダー再生・フレーム単位の検証ではありません）
 - 美術史に着想を得た手続き的ルック（`--look` / `look:`）: バロック油彩、教会フレスコ／ステンドグラス、サンギーヌ、木炭、浮世絵など
 - CPU による雨・風・濡れ表現
+
+映像とオーバーレイの単一画像のPNG・JPEGは、画面に合わせた画像を指定コマ数だけ保持します。
+カメラ移動、クリップ単位の色調整、複数フレームの画像には従来の入力ループを使います。
+例えば先頭を0番として、2番から6コマの素材は7番まで表示され、8番で次の素材や下のトラックが見えます。
+書き出し後に動画と音声を復号して尺やコマ数を検査する場合は、`render` または `preview` に
+`--verify` を付けてください。検査に失敗すると、同名の既存ファイルを残して停止します。
+
+透過素材は `overlay` トラックに置きます。例えば
+`{"type": "image", "src": "label.png", "duration": 2, "opacity": 0.5}`
+では、2秒間だけ各画素の元の不透明度を半分にして重ねます。
+透過付き VP9 WebM には `libvpx-vp9` で復号できる FFmpeg が必要です。
+[透過の条件と検証方法](docs/parameters.md#overlay-transparency)も参照してください。
 
 ## CLI
 

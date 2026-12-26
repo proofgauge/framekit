@@ -149,8 +149,10 @@ def build_audio_graph(
             f"{loudnorm_suffix}[aout]"
         )
     else:
+        # Flush the lookahead before trimming. Without compensation, the
+        # limiter shifts every cue and drops the last 239 samples at 48 kHz.
         filters.append(
-            f"[amixed]alimiter=limit=0.95,atrim=0:{duration:.4f}[aout]"
+            f"[amixed]alimiter=limit=0.95:latency=1,atrim=0:{duration:.4f}[aout]"
         )
     return filters, "aout"
 

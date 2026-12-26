@@ -563,3 +563,43 @@ def test_invalid_sequence_rate_is_rejected_before_read_or_spawn(monkeypatch, ima
         post.process_image_sequence([first, second], dest, fps=fps)
     assert dest.read_bytes() == _PREVIOUS
     assert not list(first.parent.glob(".framekit-*"))
+
+
+@pytest.mark.parametrize("average", [None, "0/0", "0/1", "N/A", "broken", "nan", "inf", "-1/1", 0])
+def test_missing_average_uses_positive_nominal_rate(monkeypatch, files, average):
+    source, dest = files
+    streams = [{
+        "index": 0, "codec_type": "video", "width": 2, "height": 2,
+        "avg_frame_rate": average, "r_frame_rate": "24000/1001",
+    }]
+    children, calls, _, frames, logs = _install(monkeypatch, video_streams=streams)
+    post.process_video(source, dest)
+    assert calls[1][calls[1].index("-r") + 1] == "24000/1001"
+    assert len(frames) == 2
+    _assert_reaped(children, logs)
+
+
+def test_fractional_average_preserved_over_nominal_rate(monkeypatch, files):
+    source, dest = files
+    streams = [{
+        "index": 0, "codec_type": "video", "width": 2, "height": 2,
+        "avg_frame_rate": "30000/1001", "r_frame_rate": "30/1",
+    }]
+    children, calls, _, _, logs = _install(monkeypatch, video_streams=streams)
+    post.process_video(source, dest)
+    assert calls[1][calls[1].index("-r") + 1] == "30000/1001"
+    _assert_reaped(children, logs)
+
+
+@pytest.mark.parametrize("bad", ["0/0", "N/A", "nan", "bad", "-24/1", "1/0"])
+def test_invalid_rates_do_not_replace_destination(monkeypatch, files, bad):
+    source, dest = files
+    streams = [{
+        "index": 0, "codec_type": "video", "width": 2, "height": 2,
+        "avg_frame_rate": bad, "r_frame_rate": "0/0",
+    }]
+    children, calls, *_ = _install(monkeypatch, video_streams=streams)
+    with pytest.raises(post.RenderError, match="frame rate"):
+        post.process_video(source, dest)
+    assert not children and not calls
+    _assert_preserved(files)
