@@ -76,6 +76,39 @@ The compiler keeps FFmpeg xfade inputs at a common
 constant frame rate, raster, pixel format and time base
 ([FFmpeg filter documentation](https://ffmpeg.org/ffmpeg-filters.html#xfade)).
 
+### Overlay transparency
+
+For images and videos on an `overlay` track, use straight (unassociated)
+alpha. Framekit multiplies the decoded alpha by the clip's `opacity`
+(0 to 1, default 1). A half-transparent pixel at opacity 0.5 covers
+one quarter of the lower track. With `fit: contain`, any added margins
+stay transparent. Sources without an alpha channel start opaque.
+Use the main `video` track for full-frame cuts. The exported MP4 is opaque.
+
+Converting an overlay to plain YUV before compositing used to erase its
+mask. The overlay now carries alpha through fitting and any last-frame
+hold. For clip grades, the color and mask travel separately so that
+a brightness adjustment cannot change coverage. Camera motion applies
+the same crop to both. The final mix is 8-bit 4:2:0, so thin colored
+edges can lose chroma detail.
+
+A VP9 stream in a `.webm` or `.mkv` file tagged `alpha_mode=1` needs
+the FFmpeg `libvpx-vp9` decoder to read the separate mask. Framekit
+selects it for that input when probing assets. An asset-free plan
+cannot infer this option. Recompile with the media present before use.
+
+Run `python -m pytest -q tests/test_overlay_alpha.py` to decode the
+preview and final renders and check mask levels, frame boundaries,
+moving crops and short clips. Video fixtures require the corresponding
+encoders. A separate integration check used a 640×360 VP9 nameplate
+on blue from 0.5 to 1.5 seconds in a two-second 1280×720 edit at 24 fps.
+The upper-left background stayed blue for all 48 frames, up from 24.
+Text remained visible during the overlay. Both output streams lasted
+two seconds. Over three paired Linux runs on two logical CPUs with
+FFmpeg 7.1.5, median FFmpeg CPU time was 0.57 seconds (previously 0.63)
+and median peak RSS was 266 MiB (previously 263). These are local
+measurements of the render step and include run-to-run variation.
+
 ### Checking the last frame before a gap
 
 The compositor places each constant-rate run on the canvas in integer frame

@@ -166,6 +166,12 @@ framekit render hello.json -o hello.mp4
 書き出し後に動画と音声を復号して尺やコマ数を検査する場合は、`render` または `preview` に
 `--verify` を付けてください。検査に失敗すると、同名の既存ファイルを残して停止します。
 
+透過素材は `overlay` トラックに置きます。例えば
+`{"type": "image", "src": "label.png", "duration": 2, "opacity": 0.5}`
+では、2秒間だけ各画素の元の不透明度を半分にして重ねます。
+透過付き VP9 WebM には `libvpx-vp9` で復号できる FFmpeg が必要です。
+[透過の条件と検証方法](docs/parameters.md#overlay-transparency)も参照してください。
+
 ## CLI
 
 | コマンド | 用途 |

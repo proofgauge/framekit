@@ -21,7 +21,13 @@ from framekit.audio import (
 from framekit.camera import camera_zoompan_filter, is_static
 from framekit.delivery import check_output_target, require_output, staged_delivery
 from framekit.errors import CompileError, RenderError
-from framekit.ffmpeg import format_command, quote_filter_path, run_command, which_ffmpeg
+from framekit.ffmpeg import (
+    ffprobe_json,
+    format_command,
+    quote_filter_path,
+    run_command,
+    which_ffmpeg,
+)
 from framekit.fonts import find_font
 from framekit.grade import grade_filters
 from framekit.models import Project
@@ -113,7 +119,9 @@ def _canvas_for(project: Project, preview: bool) -> tuple[int, int, float]:
     return _even(width), _even(height), fps
 
 
-def _fit_filters(width: int, height: int, fit: str, background: str) -> list[str]:
+def _fit_filters(
+    width: int, height: int, fit: str, background: str, *, overlay: bool = False,
+) -> list[str]:
     # Plan both square-pixel dimensions from the input display aspect ratio,
     # not its storage raster: simply setting SAR=1 after the old scale/crop
     # distorted anamorphic sources. Round to even pixels for 4:2:0 output.
@@ -124,8 +132,12 @@ def _fit_filters(width: int, height: int, fit: str, background: str) -> list[str
     scaled_w = f"max(2,2*round({limit}({width},{height}*({dar}))/2))"
     scaled_h = f"max(2,2*round({limit}({height},{width}/({dar}))/2))"
     filters = [f"scale=w='{scaled_w}':h='{scaled_h}'", "setsar=1"]
+    if overlay:
+        # Negotiate alpha before padding so the margins reveal the lower track.
+        filters.append("format=yuva420p")
     if fit == "contain":
-        filters.append(f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={_hex_color(background)}")
+        color = "black@0" if overlay else _hex_color(background)
+        filters.append(f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={color}")
     else:
         filters.append(f"crop={width}:{height}")
     return filters
@@ -135,6 +147,20 @@ def _visual_input_options(item: ResolvedClip, path: Path, fps: float) -> list[st
     """Let the existing frame hold repeat an unchanging fitted still."""
     clip = item.clip
     if clip.type != "image":
+        # FFmpeg's native VP9 decoder can discard WebM's separate alpha plane.
+        # Only change the first video decoder for a tagged overlay. A plan
+        # built without media probes has no source_duration and stays offline.
+        if (
+            item.track_type == "overlay" and clip.type == "video"
+            and item.source_duration is not None and path.suffix.lower() in {".webm", ".mkv"}
+        ):
+            streams = ffprobe_json(path).get("streams") or []
+            video = next((v for v in streams if v.get("codec_type") == "video"), {})
+            tags = video.get("tags") or {}
+            if video.get("codec_name") == "vp9" and any(
+                key.lower() == "alpha_mode" and str(value) == "1" for key, value in tags.items()
+            ):
+                return ["-c:v:0", "libvpx-vp9"]
         return []
     options = ["-framerate", f"{fps:.4f}", "-t", f"{item.duration:.6f}"]
     # Never freeze a camera or per-frame grade. Identify single pictures by
@@ -156,6 +182,28 @@ def _visual_input_options(item: ResolvedClip, path: Path, fps: float) -> list[st
             # This probe is optional. FFmpeg still owns decoding and validation.
             pass
     return ["-loop", "1", *options]
+
+
+def _overlay_effects(
+    graph: _Graph,
+    current: str,
+    chain: list[str],
+    camera: str | None,
+    grade: list[str],
+) -> str:
+    """Keep color-only filters from dropping or modifying the overlay mask."""
+    color, mask = graph.label("rgb"), graph.label("a")
+    graph.add(f"[{current}]{','.join(chain)},split=2[{color}][{mask}]")
+    # Apply exactly the same animated crop to the mask and the color channels.
+    motion = [camera] if camera else []
+    visual = ["format=yuv420p", *motion, *grade, "format=yuv420p"]
+    alpha = ["alphaextract", *motion, "format=gray"]
+    painted, coverage = graph.label("paint"), graph.label("coverage")
+    graph.add(f"[{color}]{','.join(visual)}[{painted}]")
+    graph.add(f"[{mask}]{','.join(alpha)}[{coverage}]")
+    merged = graph.label("rgba")
+    graph.add(f"[{painted}][{coverage}]alphamerge[{merged}]")
+    return merged
 
 
 def _prepare_visual_clip(
@@ -193,6 +241,8 @@ def _prepare_visual_clip(
             chain.append("setpts=PTS-STARTPTS")
 
         use_camera = clip.camera is not None and not is_static(clip.camera) and clip.fit == "cover"
+        overlay = item.track_type == "overlay"
+        camera = None
         if use_camera:
             # zoompan uses d=1 (one output frame per input frame) at the
             # output rate. Put a camera-treated video's trimmed source on that rate
@@ -201,23 +251,30 @@ def _prepare_visual_clip(
             if clip.type == "video":
                 chain.append(f"fps={fps:.4f}")
             hw, hh = width * headroom, height * headroom
-            chain.extend(_fit_filters(hw, hh, "cover", background))
-            chain.append(
-                camera_zoompan_filter(
-                    clip.camera,  # type: ignore[arg-type]
-                    width=width,
-                    height=height,
-                    fps=fps,
-                    duration=duration,
-                )
+            chain.extend(_fit_filters(hw, hh, "cover", background, overlay=overlay))
+            camera = camera_zoompan_filter(
+                clip.camera,  # type: ignore[arg-type]
+                width=width,
+                height=height,
+                fps=fps,
+                duration=duration,
             )
         else:
-            chain.extend(_fit_filters(width, height, clip.fit, background))
+            chain.extend(_fit_filters(width, height, clip.fit, background, overlay=overlay))
 
         lut_path = None
         if clip.grade and clip.grade.lut:
             lut_path = resolve_asset(project_dir, clip.grade.lut)
-        chain.extend(grade_filters(clip.grade, lut_path=lut_path, preview=preview))
+        grade = grade_filters(clip.grade, lut_path=lut_path, preview=preview)
+        if overlay and (camera or grade):
+            current = _overlay_effects(graph, current, chain, camera, grade)
+            chain = []
+        else:
+            if camera:
+                chain.append(camera)
+            chain.extend(grade)
+        if overlay and clip.opacity < 1.0:
+            chain.append(f"lut=a=val*{clip.opacity:.8f}")
         # fps must follow the final trim/setpts. On FFmpeg 7.1, trim after fps
         # leaves the stream rate as 1/0 and xfade rejects the clip.
         chain.extend(
@@ -225,7 +282,7 @@ def _prepare_visual_clip(
                 f"trim=duration={duration:.4f}",
                 "setpts=PTS-STARTPTS",
                 f"fps={fps:.4f}",
-                "format=yuv420p",
+                "format=yuva420p" if overlay else "format=yuv420p",
                 "setsar=1",
                 "settb=AVTB",
             ]
@@ -319,6 +376,7 @@ def _fit_span_frames(
     fps: float,
     *,
     frame_checks: list[str] | None = None,
+    preserve_alpha: bool = False,
 ) -> str:
     """Require at least one prepared source frame before holding a short source."""
     if frame_checks is not None:
@@ -333,9 +391,10 @@ def _fit_span_frames(
         frame_checks.append(check)
         label = main
     out = graph.label("vf")
+    pixel_format = "yuva420p" if preserve_alpha else "yuv420p"
     graph.add(
         f"[{label}]tpad=stop_mode=clone:stop={frame_count},trim=end_frame={frame_count},"
-        f"setpts=N/({fps:.4f}*TB),fps={fps:.4f},format=yuv420p,setsar=1,settb=AVTB[{out}]"
+        f"setpts=N/({fps:.4f}*TB),fps={fps:.4f},format={pixel_format},setsar=1,settb=AVTB[{out}]"
     )
     return out
 
@@ -528,6 +587,7 @@ def compile_timeline(
             prepared = _fit_span_frames(
                 graph, prepared, end_frame - start_frame, fps,
                 frame_checks=frame_checks if clip.type in {"video", "image"} else None,
+                preserve_alpha=True,
             )
             x = "0" if clip.x is None else f"{clip.x:.2f}"
             y = "0" if clip.y is None else f"{clip.y:.2f}"

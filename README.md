@@ -228,6 +228,12 @@ A clip starting on frame 2 and lasting six frames occupies frames 2 through 7
 (counting from zero). Frame 8 can show the next clip or the track underneath.
 See [visual timing](docs/parameters.md#visual-clips) for the exact scope.
 
+Put transparent images or video on an `overlay` track. For example,
+`{"type": "image", "src": "label.png", "duration": 2, "opacity": 0.5}`
+applies half of the label's original opacity to each pixel. For VP9 WebM
+with alpha, use an FFmpeg build with the `libvpx-vp9` decoder.
+See [overlay transparency](docs/parameters.md#overlay-transparency).
+
 ## Templates and docs
 
 Built-in templates live in `src/framekit/templates/`:
