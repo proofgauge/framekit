@@ -299,7 +299,10 @@ def _overlay_span(
 ) -> str:
     """Composite only the occupied interval on the primary program frame clock."""
     delayed = graph.label("vd")
-    graph.add(f"[{secondary}]setpts=PTS-STARTPTS+{first_frame / fps:.9f}/TB[{delayed}]")
+    # The canvas and fitted program use one tick per frame. Match that clock
+    # before translating a constant-rate run. Adding a truncated microsecond
+    # offset to a rounded PTS can put EOF just before the final enabled tick.
+    graph.add(f"[{secondary}]settb=1/{fps:.4f},setpts=N+{first_frame}[{delayed}]")
     out = graph.label("ovl")
     enable = f"gte(n,{first_frame})*lt(n,{end_frame})"
     graph.add(
@@ -436,7 +439,7 @@ def compile_timeline(
     program_label = graph.label("bg")
     graph.add(
         f"color=c={_hex_color(project.background)}:s={width}x{height}:"
-        f"d={program_duration:.6f}:r={fps:.4f},format=yuv420p,setsar=1,settb=AVTB[{program_label}]"
+        f"d={program_duration:.6f}:r={fps:.4f},format=yuv420p,setsar=1[{program_label}]"
     )
 
     def realize_track(track_clips: list[ResolvedClip]) -> list[list[_VisualSpan]]:
@@ -495,7 +498,7 @@ def compile_timeline(
     graph.add(
         f"[{program_label}]tpad=stop_mode=clone:stop_duration={program_duration:.6f},"
         f"trim=end_frame={program_frames},setpts=PTS-STARTPTS,"
-        f"fps={fps:.4f},format=yuv420p,setsar=1,settb=AVTB[{fitted}]"
+        f"fps={fps:.4f},format=yuv420p,setsar=1[{fitted}]"
     )
     program_label = fitted
 

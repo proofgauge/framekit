@@ -224,6 +224,8 @@ See [verification limits](docs/parameters.md#verifying-an-mp4) for tolerances.
 For plain single-image PNG and JPEG clips, Framekit holds the fitted picture
 for the requested frame interval on video and overlay tracks. Per-clip grades,
 camera motion and multi-frame sources retain the original input loop.
+A clip starting on frame 2 and lasting six frames occupies frames 2 through 7
+(counting from zero). Frame 8 can show the next clip or the track underneath.
 See [visual timing](docs/parameters.md#visual-clips) for the exact scope.
 
 ## Templates and docs

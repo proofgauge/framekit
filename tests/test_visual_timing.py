@@ -62,8 +62,8 @@ def test_initial_middle_and_trailing_gaps_use_the_project_clock(tmp_path: Path) 
     assert "color=c=0x000000:s=160x96:d=5.000000" in compiled.filter_complex
     assert "gte(n,20)*lt(n,40)" in compiled.filter_complex
     assert "gte(n,60)*lt(n,80)" in compiled.filter_complex
-    assert "+1.000000000/TB" in compiled.filter_complex
-    assert "+3.000000000/TB" in compiled.filter_complex
+    assert "settb=1/20.0000,setpts=N+20[" in compiled.filter_complex
+    assert "settb=1/20.0000,setpts=N+60[" in compiled.filter_complex
     assert "repeatlast=0" in compiled.filter_complex
 
 
@@ -266,7 +266,7 @@ def test_overlay_uses_same_half_open_frame_interval(tmp_path: Path) -> None:
     _, compiled = _compile(data, tmp_path)
     graph = compiled.filter_complex
     assert "gte(n,20)*lt(n,40)" in graph
-    assert "+1.000000000/TB" in graph
+    assert "settb=1/20.0000,setpts=N+20[" in graph
     assert "between(t," not in graph
     recipe = write_project(tmp_path, data)
     out = tmp_path / "overlay.mp4"

@@ -76,6 +76,25 @@ The compiler keeps FFmpeg xfade inputs at a common
 constant frame rate, raster, pixel format and time base
 ([FFmpeg filter documentation](https://ffmpeg.org/ffmpeg-filters.html#xfade)).
 
+### Checking the last frame before a gap
+
+The compositor places each constant-rate run on the canvas in integer frame
+ticks. Converting the offset to microseconds separately from the frame times
+could end a clip one tick early. The file would still have the expected
+duration and frame count. Run `python -m pytest -q tests/test_gap_frames.py`
+to check the decoded colors on both sides of the cuts and the order of a
+moving source on video and overlay tracks.
+
+For a larger check, use a black 1280×720 canvas at 30 fps. Place red, green,
+blue, yellow, magenta and cyan cards of 6, 20, 22, 18, 5 and 7 frames each,
+with two black frames before every card. On Linux with FFmpeg 7.1.5, the
+previous build (`4e911a098`) showed black at zero-based frames 29, 53, 80
+and 89. All 90 center pixels matched their expected colors after the change
+(10 levels of tolerance per RGB channel). Both streams lasted three seconds.
+Across three runs per build on one logical CPU, median FFmpeg CPU time was
+1.40 s before and 1.42 s after. Peak RSS stayed near 254 MiB in both builds.
+This short test measures frame placement and gives no throughput guarantee.
+
 ### Visual clips
 
 For an ungraded `image` clip with a static camera, the compiler checks the
