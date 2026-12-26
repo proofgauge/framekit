@@ -256,3 +256,24 @@ after it. Peak resident memory was 50.4 and 50.1 MiB respectively. Child
 processes including FFmpeg and ffprobe used 1.57 and 2.03 CPU seconds.
 These are observations from one run with concurrent workloads. The purpose
 of this change is to preserve timing.
+
+## Verifying an MP4
+
+`framekit render` and `framekit preview` accept `--verify`. Python callers can
+set `render_project(..., verify=True)`. This adds a full FFprobe decoding pass
+after all composition, effects and text passes, before the final file rename.
+It applies to the standard fixed-rate H.264 and stereo AAC MP4 pipeline.
+Combining it with `--dry-run` only describes the step.
+
+Verification requires exactly one stream of each type. The decoded video
+frame count and dimensions must equal the compiled plan, including preview
+scaling. The average rate must agree to a relative tolerance of 0.00001
+or 0.000001 fps absolute. Video start time and duration allow 2 ms for
+timestamp rounding. Audio timing and decoded AAC-LC packet count allow
+one 1,024-sample access unit plus 2 ms for padding and edit rounding.
+An error-level FFprobe diagnostic fails the check even when the process
+returns zero.
+
+The checks cover stream structure and timing. Inspect the pictures, mix and
+content separately. A decodable video can still contain unintended silence,
+a frozen frame or an incorrect title. No automatic content approval occurs.

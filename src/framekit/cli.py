@@ -69,6 +69,11 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("-o", "--output", type=Path, default=Path("preview.mp4"))
     preview.add_argument("--dry-run", action="store_true", help="Print a plan without rendering or writing files")
     _add_look_weather_flags(preview)
+    for target in (render, preview):
+        target.add_argument(
+            "--verify", action="store_true",
+            help="Decode the staged MP4 and check frame count, timing and audio before replacement",
+        )
 
     validate = sub.add_parser("validate", help="Validate project JSON/YAML, schema, and assets")
     validate.add_argument("project", type=Path)
@@ -160,12 +165,15 @@ def _cmd_render(args: argparse.Namespace, preview: bool) -> int:
         args.output,
         preview=preview,
         dry_run=args.dry_run,
+        verify=args.verify,
         look=args.look,
         weather=_weather_from_args(args),
     )
     if args.dry_run:
         print(compiled.command)
         return 0
+    if args.verify:
+        print(f"Verified {round(compiled.duration * compiled.fps)} decoded video frames and stereo AAC")
     kind = "preview" if preview else "render"
     print(
         f"{kind} wrote {args.output}  "

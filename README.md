@@ -203,6 +203,20 @@ framekit render hello.json -o hello.mp4
 | `framekit look clip.mp4 --look ukiyoe -o out.mp4` | Apply a look to video or stills |
 | `framekit look-sheet plate.png -o looks.png` | Contact sheet of every look |
 
+### Check the finished MP4 before replacing an older file
+
+```sh
+framekit render project.json --verify -o delivery.mp4
+framekit preview project.json --verify -o draft.mp4
+```
+
+The optional `--verify` flag decodes the staged output with FFprobe. Framekit
+checks the video dimensions, rate and decoded frame count against the compiled
+timeline. It checks stereo AAC, the sample rate and the timing of both streams.
+A failed verification returns an error and leaves the previous destination in place.
+Use this for unattended exports when the extra decode pass is affordable.
+See [verification limits](docs/parameters.md#verifying-an-mp4) for tolerances.
+
 ## Templates and docs
 
 Built-in templates live in `src/framekit/templates/`:
