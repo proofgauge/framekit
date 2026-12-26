@@ -83,6 +83,15 @@ delivers a single video file, not a multi-file image pattern or playlist with
 segments. If encoding creates auxiliary files in the private stage, the run is
 rejected rather than publishing only part of the result.
 
+For a numbered image sequence use `framekit look frames/*.png --fps 30000/1001 -o cut.mp4`.
+This keeps the exact rate in both the effect clock and the encoder. A decimal
+such as `29.97` still means exactly 29.97 frames per second.
+
+When processing a constant-rate video, `look` passes the source fraction
+(e.g. `30000/1001`) through to FFmpeg. If the reported average is invalid,
+the nominal rate is tried next. See [frame rate handling](docs/parameters.md#source-video-frame-rate)
+for fallbacks and variable-rate limits.
+
 A post-render with no text overlays copies the existing video bytes in 1 MiB
 chunks instead of buffering the entire video or re-encoding it. The copy
 uses staged publication. For a direct no-text `burn_text_overlays` call, a
@@ -193,6 +202,20 @@ framekit render hello.json -o hello.mp4
 | `framekit presets` | Grade, looks, aspect, templates |
 | `framekit look clip.mp4 --look ukiyoe -o out.mp4` | Apply a look to video or stills |
 | `framekit look-sheet plate.png -o looks.png` | Contact sheet of every look |
+
+### Check the finished MP4 before replacing an older file
+
+```sh
+framekit render project.json --verify -o delivery.mp4
+framekit preview project.json --verify -o draft.mp4
+```
+
+The optional `--verify` flag decodes the staged output with FFprobe. Framekit
+checks the video dimensions, rate and decoded frame count against the compiled
+timeline. It checks stereo AAC, the sample rate and the timing of both streams.
+A failed verification returns an error and leaves the previous destination in place.
+Use this for unattended exports when the extra decode pass is affordable.
+See [verification limits](docs/parameters.md#verifying-an-mp4) for tolerances.
 
 ## Templates and docs
 

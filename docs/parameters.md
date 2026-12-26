@@ -205,3 +205,75 @@ framekit render project.json -o out.mp4 --dry-run
 framekit probe out.mp4
 framekit presets
 ```
+
+## Source video frame rate
+
+The video look path decodes one RGB image per frame. Rebuilding its clock from
+a four-decimal approximation changes NTSC timing. The probe now selects the
+first positive finite rate from FFmpeg's `avg_frame_rate` and `r_frame_rate`.
+For example, `0/0` followed by `24000/1001` uses the latter. The public `fps`
+field stays numeric when a valid rate exists. Detailed stream reports also
+provide the reduced fraction as `frame_rate` when either field is present.
+
+A reported but unusable rate stops processing before encoding. Old probe
+records without either field retain the 30 fps fallback. This path produces
+a constant-rate output. It cannot reproduce individual variable-rate timestamps.
+
+### Regression check
+
+For each rate below, 60 frames of a 160×90 FFmpeg test pattern were passed
+through the default video post process. Frame counts were decoded and
+stream durations were read with ffprobe. The decoded RGB images were byte
+identical between the old and updated encodes on the same machine.
+
+| Input fps | Previous output fps | Updated output fps | Updated duration |
+| --- | --- | --- | --- |
+| 24000/1001 | 2997/125 | 24000/1001 | 2.5025 s |
+| 30000/1001 | 2997/100 | 30000/1001 | 2.002 s |
+| 24 | 24 | 24 | 2.5 s |
+
+## Image sequence frame rate
+
+`framekit look frame-*.png --fps 24000/1001 -o reel.mp4` sets a constant
+rate for the entire sequence. The default is 24 fps. The same ratio sets
+the encoder rate, the frame times used by looks and weather, and the duration
+of weather effects. Frame zero starts at zero. Frame i starts at i divided by
+the rate. The sequence lasts for the frame count divided by the rate.
+
+Use a fraction for NTSC rates. A decimal such as `23.976` means exactly
+2997/125. In Python, `process_image_sequence` accepts a string, `Fraction`
+or a numeric value. Floats are approximated with a denominator of at most
+one million. Reduced ratios must have positive 32-bit signed components.
+
+A local comparison encoded the same 60 generated 160×90 PNG frames per rate
+and decoded all 180 output frames. At 24000/1001 and 30000/1001, ffprobe
+reported the requested fractions and durations of 2.5025 s and 2.002 s.
+The 24 fps control lasted 2.5 s. The decoded RGB bytes matched the previous
+four-decimal implementation for all three cases.
+
+In one Linux run, Python used 0.20 s of CPU before the change and 0.12 s
+after it. Peak resident memory was 50.4 and 50.1 MiB respectively. Child
+processes including FFmpeg and ffprobe used 1.57 and 2.03 CPU seconds.
+These are observations from one run with concurrent workloads. The purpose
+of this change is to preserve timing.
+
+## Verifying an MP4
+
+`framekit render` and `framekit preview` accept `--verify`. Python callers can
+set `render_project(..., verify=True)`. This adds a full FFprobe decoding pass
+after all composition, effects and text passes, before the final file rename.
+It applies to the standard fixed-rate H.264 and stereo AAC MP4 pipeline.
+Combining it with `--dry-run` only describes the step.
+
+Verification requires exactly one stream of each type. The decoded video
+frame count and dimensions must equal the compiled plan, including preview
+scaling. The average rate must agree to a relative tolerance of 0.00001
+or 0.000001 fps absolute. Video start time and duration allow 2 ms for
+timestamp rounding. Audio timing and decoded AAC-LC packet count allow
+one 1,024-sample access unit plus 2 ms for padding and edit rounding.
+An error-level FFprobe diagnostic fails the check even when the process
+returns zero.
+
+The checks cover stream structure and timing. Inspect the pictures, mix and
+content separately. A decodable video can still contain unintended silence,
+a frozen frame or an incorrect title. No automatic content approval occurs.

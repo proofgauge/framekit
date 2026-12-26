@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 from contextlib import suppress
+from fractions import Fraction
 from pathlib import Path
 from typing import BinaryIO
 
@@ -17,7 +18,7 @@ from framekit.errors import ProbeError, RenderError
 from framekit.ffmpeg import ffprobe_json, run_command, which_ffmpeg
 from framekit.looks.engine import LOOK_NAMES, LookContext, apply_look, normalize_look
 from framekit.models import WeatherSpec
-from framekit.probe import probe_media
+from framekit.probe import probe_media, sequence_rate
 from framekit.weather import WeatherContext, apply_weather, weather_active
 
 
@@ -101,6 +102,9 @@ def _video_size_from_stream(video: dict, path: Path) -> tuple[int, int, float]:
     if not video.get("width") or not video.get("height"):
         raise RenderError(f"No video dimensions in {path}")
     width, height = int(video["width"]), int(video["height"])
+    # Legacy probes without either rate field keep the historical default.
+    if "frame_rate" in video and video["frame_rate"] is None:
+        raise RenderError(f"Invalid video frame rate in {path}")
     fps = float(video.get("fps") or 30.0)
     if width <= 0 or height <= 0 or not np.isfinite(fps) or fps <= 0:
         raise RenderError(f"Invalid video dimensions or frame rate in {path}")
@@ -214,6 +218,9 @@ def _process_video_into(
             "normalize orientation into the pixels before applying a video look"
         )
     width, height, fps = _video_size_from_stream(video, source)
+    # Keep fractional input timestamps (e.g. 30000/1001) across the raw RGB pipe.
+    rate = video.get("frame_rate")
+    encoder_rate = rate if rate and "/" in rate else f"{fps:.4f}"
     duration = report.get("duration")
     if duration is None:
         duration = next(
@@ -259,7 +266,7 @@ def _process_video_into(
         "-s",
         f"{width}x{height}",
         "-r",
-        f"{fps:.4f}",
+        encoder_rate,
         "-i",
         "-",
     ]
@@ -361,7 +368,7 @@ def process_image_sequence(
     frames: list[Path],
     dest: str | Path,
     *,
-    fps: float = 24.0,
+    fps: float | str | Fraction = 24.0,
     look: str | None = None,
     weather: WeatherSpec | None = None,
     preview: bool = False,
@@ -369,8 +376,10 @@ def process_image_sequence(
 ) -> Path:
     if not frames:
         raise RenderError("Image sequence is empty")
-    if not np.isfinite(fps) or fps <= 0 or float(f"{fps:.4f}") <= 0:
-        raise RenderError("Image-sequence frame rate must be positive and finite")
+    try:
+        rate = sequence_rate(fps)
+    except ValueError as exc:
+        raise RenderError(str(exc)) from exc
     sources, dest_path = [Path(frame) for frame in frames], Path(dest)
     check_output_target(dest_path, sources)
     first = load_rgb(sources[0])
@@ -379,7 +388,7 @@ def process_image_sequence(
     if width <= 0 or height <= 0:
         raise RenderError("Image sequence requires a first frame at least 2 by 2 pixels")
     ffmpeg = which_ffmpeg()
-    duration = len(sources) / max(fps, 1e-3)
+    duration = float(len(sources) / rate)
 
     with staged_delivery(dest_path, sources) as (work_dir, final_stage):
         encoder: subprocess.Popen[bytes] | None = None
@@ -399,7 +408,7 @@ def process_image_sequence(
                         "-s",
                         f"{width}x{height}",
                         "-r",
-                        f"{fps:.4f}",
+                        str(rate),
                         "-i",
                         "-",
                         "-c:v",
@@ -426,7 +435,7 @@ def process_image_sequence(
                             Image.fromarray(rgb).resize((width, height), Image.Resampling.BICUBIC),
                             dtype=np.uint8,
                         )
-                    time = index / max(fps, 1e-3)
+                    time = float(index / rate)
                     processed = process_frame(
                         rgb,
                         look=look,

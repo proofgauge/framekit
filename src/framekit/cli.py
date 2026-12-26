@@ -15,7 +15,7 @@ from framekit.grade import PRESETS
 from framekit.looks.engine import LOOK_NAMES
 from framekit.models import ASPECT_PRESETS, XFADE_TRANSITIONS, WeatherSpec
 from framekit.post import process_image, process_image_sequence, process_video, render_contact_sheet
-from framekit.probe import format_probe, probe_media
+from framekit.probe import format_probe, probe_media, sequence_rate
 from framekit.validate import validate_project_file
 
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
@@ -69,6 +69,11 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("-o", "--output", type=Path, default=Path("preview.mp4"))
     preview.add_argument("--dry-run", action="store_true", help="Print a plan without rendering or writing files")
     _add_look_weather_flags(preview)
+    for target in (render, preview):
+        target.add_argument(
+            "--verify", action="store_true",
+            help="Decode the staged MP4 and check frame count, timing and audio before replacement",
+        )
 
     validate = sub.add_parser("validate", help="Validate project JSON/YAML, schema, and assets")
     validate.add_argument("project", type=Path)
@@ -84,7 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
     look = sub.add_parser("look", help="Apply a look or weather pass to a still, video, or image sequence")
     look.add_argument("inputs", nargs="+", type=Path)
     look.add_argument("-o", "--output", type=Path, required=True)
-    look.add_argument("--fps", type=float, default=24.0)
+    look.add_argument("--fps", type=sequence_rate, default=24.0, help="Image sequence rate, e.g. 24 or 30000/1001")
     look.add_argument("--preview", action="store_true")
     _add_look_weather_flags(look)
 
@@ -160,12 +165,15 @@ def _cmd_render(args: argparse.Namespace, preview: bool) -> int:
         args.output,
         preview=preview,
         dry_run=args.dry_run,
+        verify=args.verify,
         look=args.look,
         weather=_weather_from_args(args),
     )
     if args.dry_run:
         print(compiled.command)
         return 0
+    if args.verify:
+        print(f"Verified {round(compiled.duration * compiled.fps)} decoded video frames and stereo AAC")
     kind = "preview" if preview else "render"
     print(
         f"{kind} wrote {args.output}  "

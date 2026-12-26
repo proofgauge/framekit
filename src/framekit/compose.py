@@ -33,6 +33,7 @@ from framekit.timeline import (
 )
 from framekit.titles import collect_title_cues, write_titles_ass
 from framekit.validate import validate_project_file
+from framekit.verify import verify_render
 
 # Retain the former compose helpers for callers while sharing the implementation.
 _check_output_target = check_output_target
@@ -716,6 +717,7 @@ def render_project(
     dry_run: bool = False,
     look: str | None = None,
     weather: object | None = None,
+    verify: bool = False,
 ) -> CompiledGraph:
     from framekit.looks.engine import normalize_look
     from framekit.models import WeatherSpec
@@ -762,6 +764,8 @@ def render_project(
                 f"rain={getattr(project.weather, 'rain_amount', 0)} "
                 f"wetness={getattr(project.weather, 'wetness', 0)}"
             )
+        if verify:
+            compiled.command += "\n# Decode and verify the staged output before publication."
         return compiled
 
     # Use the same stage and source-protection rules as direct video looks.
@@ -813,6 +817,16 @@ def render_project(
                 titles_ass=compiled.titles_ass,
                 subtitles_ass=compiled.subtitles_ass,
                 fontsdir=font_path.parent if font_path else None,
+            )
+        if verify:
+            _require_output(final_stage)
+            verify_render(
+                final_stage,
+                width=compiled.width,
+                height=compiled.height,
+                fps=compiled.fps,
+                duration=compiled.duration,
+                sample_rate=project.audio.sample_rate,
             )
     return compiled
 
