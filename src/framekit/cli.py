@@ -15,7 +15,7 @@ from framekit.grade import PRESETS
 from framekit.looks.engine import LOOK_NAMES
 from framekit.models import ASPECT_PRESETS, XFADE_TRANSITIONS, WeatherSpec
 from framekit.post import process_image, process_image_sequence, process_video, render_contact_sheet
-from framekit.probe import format_probe, probe_media
+from framekit.probe import format_probe, probe_media, sequence_rate
 from framekit.validate import validate_project_file
 
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
@@ -84,7 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
     look = sub.add_parser("look", help="Apply a look or weather pass to a still, video, or image sequence")
     look.add_argument("inputs", nargs="+", type=Path)
     look.add_argument("-o", "--output", type=Path, required=True)
-    look.add_argument("--fps", type=float, default=24.0)
+    look.add_argument("--fps", type=sequence_rate, default=24.0, help="Image sequence rate, e.g. 24 or 30000/1001")
     look.add_argument("--preview", action="store_true")
     _add_look_weather_flags(look)
 

@@ -83,6 +83,10 @@ delivers a single video file, not a multi-file image pattern or playlist with
 segments. If encoding creates auxiliary files in the private stage, the run is
 rejected rather than publishing only part of the result.
 
+For a numbered image sequence use `framekit look frames/*.png --fps 30000/1001 -o cut.mp4`.
+This keeps the exact rate in both the effect clock and the encoder. A decimal
+such as `29.97` still means exactly 29.97 frames per second.
+
 When processing a constant-rate video, `look` passes the source fraction
 (e.g. `30000/1001`) through to FFmpeg. If the reported average is invalid,
 the nominal rate is tried next. See [frame rate handling](docs/parameters.md#source-video-frame-rate)

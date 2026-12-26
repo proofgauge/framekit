@@ -231,3 +231,28 @@ identical between the old and updated encodes on the same machine.
 | 24000/1001 | 2997/125 | 24000/1001 | 2.5025 s |
 | 30000/1001 | 2997/100 | 30000/1001 | 2.002 s |
 | 24 | 24 | 24 | 2.5 s |
+
+## Image sequence frame rate
+
+`framekit look frame-*.png --fps 24000/1001 -o reel.mp4` sets a constant
+rate for the entire sequence. The default is 24 fps. The same ratio sets
+the encoder rate, the frame times used by looks and weather, and the duration
+of weather effects. Frame zero starts at zero. Frame i starts at i divided by
+the rate. The sequence lasts for the frame count divided by the rate.
+
+Use a fraction for NTSC rates. A decimal such as `23.976` means exactly
+2997/125. In Python, `process_image_sequence` accepts a string, `Fraction`
+or a numeric value. Floats are approximated with a denominator of at most
+one million. Reduced ratios must have positive 32-bit signed components.
+
+A local comparison encoded the same 60 generated 160×90 PNG frames per rate
+and decoded all 180 output frames. At 24000/1001 and 30000/1001, ffprobe
+reported the requested fractions and durations of 2.5025 s and 2.002 s.
+The 24 fps control lasted 2.5 s. The decoded RGB bytes matched the previous
+four-decimal implementation for all three cases.
+
+In one Linux run, Python used 0.20 s of CPU before the change and 0.12 s
+after it. Peak resident memory was 50.4 and 50.1 MiB respectively. Child
+processes including FFmpeg and ffprobe used 1.57 and 2.03 CPU seconds.
+These are observations from one run with concurrent workloads. The purpose
+of this change is to preserve timing.

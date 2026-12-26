@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -127,14 +128,35 @@ def _maybe_int(value: Any) -> int | None:
 
 def _frame_rate(value: Any) -> Fraction | None:
     """Accept a positive rate only. A missing or unusable rate permits the next source."""
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, Fraction)):
         return None
     try:
-        rate = Fraction(str(value).strip())
+        text = str(value).strip()
+        if len(text) > 128:
+            return None
+        # Bound exponents before Fraction expands a power of ten.
+        if "e" in text.lower():
+            decimal = Decimal(text)
+            if not decimal.is_finite() or not -324 <= decimal.adjusted() <= 308:
+                return None
+            rate = Fraction(decimal)
+        else:
+            rate = Fraction(text)
         fps = float(rate)
-    except (ValueError, ZeroDivisionError, OverflowError):
+    except (InvalidOperation, ValueError, ZeroDivisionError, OverflowError):
         return None
     return rate if 0 < fps and math.isfinite(fps) else None
+
+
+def sequence_rate(value: float | str | Fraction) -> Fraction:
+    """Resolve the rate used by both the sequence clock and the encoder."""
+    rate = _frame_rate(value)
+    if rate is not None and isinstance(value, float):
+        # Recover common video ratios from the Python float API.
+        rate = rate.limit_denominator(1_000_000)
+    if rate is None or rate <= 0 or max(rate.numerator, rate.denominator) > 2_147_483_647:
+        raise ValueError("Image-sequence frame rate must be positive and finite and fit an FFmpeg fraction")
+    return rate
 
 
 def _parse_fps(value: Any) -> float | None:
